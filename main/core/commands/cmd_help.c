@@ -696,8 +696,8 @@ void handle_help(int argc, char **argv) {
         glog("    Passive Rogue AP, Evil Twin & Security Downgrade monitor.\n\n");
         glog("deauthmon [start|stop|status|clear]\n");
         glog("    Passive 802.11 Deauthentication & Disassociation rate monitor.\n\n");
-        glog("nrf24lab [diag|regs|sweep <samples>|benchmark <cycles>]\n");
-        glog("    NRF24L01+PA+LNA register inspector & 126-ch SPI2 spectrum sweep.\n\n");
+        glog("nrf24lab [diag|regs|sweep <samples>|benchmark <cycles>|sniff <ch> [250k|1m|2m]|stop]\n");
+        glog("    NRF24L01+PA+LNA register inspector, 126-ch sweep & 2.4 GHz packet sniffer.\n\n");
         glog("profile [list|apply <id>]\n");
         glog("    View or apply research configuration presets.\n\n");
         glog("ghost [status|matrix|radar|companion|selftest|achievements|easteregg|version]\n");

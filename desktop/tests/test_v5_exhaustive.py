@@ -42,8 +42,8 @@ def _make_window(tmp_path, monkeypatch):
 def test_navigation_all_17_views(tmp_path, monkeypatch, qapp):
     win, _ = _make_window(tmp_path, monkeypatch)
     try:
-        assert win.stack.count() == 19
-        assert len(win.nav_buttons) == 19
+        assert win.stack.count() == 21
+        assert len(win.nav_buttons) == 21
         for i, btn in enumerate(win.nav_buttons):
             btn.click()
             assert win.stack.currentIndex() == i

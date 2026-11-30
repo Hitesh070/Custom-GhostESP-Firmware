@@ -147,7 +147,7 @@ def test_pyside6_window_offscreen_smoke(tmp_path, monkeypatch):
     qapp = QApplication.instance() or QApplication([])
     win = GhostCommandCenterWindow(db_path=str(tmp_path / "ui_test.db"))
     try:
-        assert win.stack.count() == 19
+        assert win.stack.count() == 21
         win._on_serial_line_ui(
             '[TEMP_JSON] {"sensor":"ESP32 CHIP INTERNAL TEMPERATURE","init":true,"valid":true,'
             '"temp_c":49.2,"temp_f":120.6,"min_c":45.0,"max_c":50.1,"avg_c":47.5,'
@@ -177,6 +177,110 @@ def test_pyside6_window_offscreen_smoke(tmp_path, monkeypatch):
         win._upsert_wifi({"bssid": "AA:11:22:33:44:55", "ssid": "A_Net", "channel": 1, "rssi": -70, "security": "OPEN", "vendor": "V2", "threat": "CLEAN"})
         for r in range(win.wifi_table.rowCount()):
             assert win.wifi_table.item(r, 1).text() in ("Z_Net", "A_Net")
+
+        # NRF24 waterfall + packet decode
+        win._on_serial_line_ui("Starting 126-Channel RF Activity Sweep (2.400 - 2.525 GHz, 5 samples/ch)...")
+        win._on_serial_line_ui("  19 | 2.419 GHz |  90% | ######################   ")
+        win._on_serial_line_ui("Sweep complete (126/126 channels scanned).")
+        assert len(win.nrf_waterfall_history) == 1
+        assert win.nrf_waterfall_history[0][19] == 90
+
+        win._on_serial_line_ui("[NRF24_SNIFF] STARTED ch=2 freq=2402MHz rate=1Mbps")
+        assert "SNIFFING" in win.nrf_sniff_status.text()
+        win._on_serial_line_ui("[NRF24_PKT] ch=2 rate=1Mbps hex=AA112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF")
+        assert win.nrf_pkt_table.rowCount() == 1
+        assert win.nrf_pkt_table.item(0, 4).text() == "BLE Adv / 1M GFSK"
+        win.nrf_pkt_table.selectRow(0)
+        assert "0000:" in win.nrf_pkt_inspector.toPlainText()
+        win._on_serial_line_ui("[NRF24_SNIFF] STOPPED")
+        assert win.nrf_sniff_status.text() == "IDLE"
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_dsp_engine_and_fast_sweep():
+    from dsp import (
+        analyze_spectrum_metrics,
+        analyze_temperature_series,
+        estimate_ble_distance,
+        process_waterfall_matrix,
+        recommend_wifi_channel,
+        shannon_entropy,
+        smooth_spectrum,
+    )
+
+    raw = [0] * 126
+    raw[12] = 90
+    smoothed, ema = smooth_spectrum(raw, prev_ema=None, alpha=0.5, spatial_smooth=True)
+    assert len(smoothed) == 126
+    assert smoothed[12] > 30.0
+    metrics = analyze_spectrum_metrics(smoothed)
+    assert metrics["peak_ch"] == 12
+    assert metrics["best_wifi_ch"] in (6, 11)
+
+    wf = process_waterfall_matrix([[0] * 126, raw], spatial_smooth=True, persistence=0.3)
+    assert wf.shape == (2, 126)
+
+    assert shannon_entropy(b"\x00" * 32) == pytest.approx(0.0)
+    assert shannon_entropy(bytes(range(32))) > 4.5
+
+    tdsp = analyze_temperature_series([40.0, 40.5, 41.0, 41.5], interval_ms=2000)
+    assert len(tdsp["ema"]) == 4
+    assert tdsp["slope_c_per_min"] > 0
+
+    dist, zone = estimate_ble_distance(-59)
+    assert dist == pytest.approx(1.0)
+    assert zone == "IMMEDIATE"
+
+    best_ch, _ = recommend_wifi_channel([{"channel": 1, "rssi": -40}, {"channel": 6, "rssi": -45}])
+    assert best_ch == 11
+
+    parser = GhostTelemetryParser()
+    fast_line = "[NRF24_SWEEP] " + ",".join("50" if i == 37 else "0" for i in range(126))
+    ev = parser.feed_line(fast_line)
+    assert ev[0].kind == "nrf24_sweep_fast"
+    assert ev[0].data["bins"][37] == 50
+
+    ev_pkt = parser.feed_line("[NRF24_PKT] ch=2 pipe=1 rate=1Mbps rpd=1 hex=55112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF")
+    assert ev_pkt[0].kind == "nrf24_packet"
+    assert ev_pkt[0].data["pipe"] == 1
+    assert ev_pkt[0].data["rpd"] == 1
+    assert ev_pkt[0].data["entropy"] > 3.0
+
+
+def test_oui_dewhiten_pcap_and_alerts(tmp_path, monkeypatch):
+    from oui import lookup_oui
+    from parsers import dewhiten_ble, write_nrf24_pcap
+
+    assert lookup_oui("44:BD:8D:68:DB:64") == "Espressif"
+    assert lookup_oui("AA:24:51:A9:A3:0D") == "Motorola (Local)"
+
+    raw_ble = b"\x02\x01\x06\x05\x09TEST"
+    w = dewhiten_ble(raw_ble, 37)
+    assert dewhiten_ble(w, 37) == raw_ble
+
+    pcap_path = tmp_path / "test_nrf.pcap"
+    cnt = write_nrf24_pcap(str(pcap_path), [{"channel": 2, "pipe": 0, "hex": "AA" * 32}])
+    assert cnt == 1
+    assert pcap_path.stat().st_size > 24
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app import GhostCommandCenterWindow
+
+    qapp = QApplication.instance() or QApplication([])
+    win = GhostCommandCenterWindow(db_path=str(tmp_path / "p3_test.db"))
+    try:
+        win.foxhunt_input.setText("44:BD:8D:68:DB:64")
+        win.alert_mac_input.setText("44:BD:8D:68:DB:64")
+        win._upsert_wifi({
+            "bssid": "44:BD:8D:68:DB:64", "ssid": "TestESP", "channel": 6,
+            "rssi": -45, "security": "WPA2", "vendor": "", "threat": "CLEAN",
+        })
+        assert win.wifi_table.item(0, 5).text() == "Espressif"
+        assert win.foxhunt_bar.value() > 50
+        assert win.timeline_table.rowCount() >= 1
     finally:
         win.close()
         qapp.processEvents()

@@ -56,12 +56,42 @@ void handle_nrf24lab_cmd(int argc, char **argv) {
     }
     if (strcmp(argv[1], "sweep") == 0) {
         uint32_t samples = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 10;
-        nrf24_lab_run_channel_sweep(samples);
+        if (argc >= 4 && strcmp(argv[3], "fast") == 0) {
+            nrf24_lab_run_fast_sweep(samples);
+        } else {
+            nrf24_lab_run_channel_sweep(samples);
+        }
     } else if (strcmp(argv[1], "benchmark") == 0) {
         uint32_t pkts = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 100;
         nrf24_lab_run_benchmark(pkts);
+    } else if (strcmp(argv[1], "sniff") == 0) {
+        bool is_hop = (argc >= 3 && strcmp(argv[2], "hop") == 0);
+        uint32_t rate_kbps = 1000;
+        const char *rate_arg = (is_hop && argc >= 5) ? argv[4] : ((!is_hop && argc >= 4) ? argv[3] : NULL);
+        if (rate_arg) {
+            if (strcmp(rate_arg, "250") == 0 || strcmp(rate_arg, "250k") == 0 || strcmp(rate_arg, "250kbps") == 0) {
+                rate_kbps = 250;
+            } else if (strcmp(rate_arg, "2") == 0 || strcmp(rate_arg, "2m") == 0 || strcmp(rate_arg, "2000") == 0 || strcmp(rate_arg, "2mbps") == 0) {
+                rate_kbps = 2000;
+            }
+        }
+        if (is_hop) {
+            uint8_t hop_mode = (argc >= 4 && strcmp(argv[3], "all") == 0) ? 2 : 1;
+            nrf24_lab_start_sniff_hop(hop_mode, rate_kbps);
+        } else {
+            int ch = (argc >= 3) ? atoi(argv[2]) : 2;
+            if (ch < 0) ch = 0;
+            if (ch > 125) ch = 125;
+            nrf24_lab_start_sniff((uint8_t)ch, rate_kbps);
+        }
+    } else if (strcmp(argv[1], "screen") == 0) {
+        bool on = !(argc >= 3 && strcmp(argv[2], "off") == 0);
+        nrf24_lab_set_screen_overlay(on);
+    } else if (strcmp(argv[1], "stop") == 0) {
+        nrf24_lab_stop_sniff();
+        nrf24_lab_set_screen_overlay(false);
     } else {
-        glog("Usage: nrf24lab [diag|regs|sweep <samples>|benchmark <pkts>]\n");
+        glog("Usage: nrf24lab [diag|regs|sweep <samples> [fast]|benchmark <pkts>|sniff [<ch>|hop <ble|all>] [250k|1m|2m]|screen [on|off]|stop]\n");
     }
 }
 

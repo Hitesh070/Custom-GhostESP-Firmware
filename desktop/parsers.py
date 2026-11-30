@@ -8,6 +8,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from dsp import shannon_entropy
+
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 MAC_RE = re.compile(r"\b([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\b")
 
@@ -128,6 +130,76 @@ def strip_ansi(text: str) -> str:
 class ParsedEvent:
     kind: str
     data: Dict[str, Any] = field(default_factory=dict)
+
+
+def decode_nrf24_packet(channel: int, rate: str, hex_str: str) -> dict[str, str]:
+    """Heuristically decode a raw 32-byte NRF24 promiscuous frame."""
+    try:
+        raw = bytes.fromhex(hex_str)
+    except ValueError:
+        return {"protocol": "INVALID", "ascii": "", "summary": "Malformed hex"}
+
+    ascii_chars = "".join(chr(b) if 32 <= b <= 126 else "." for b in raw[:16])
+    addr_guess = ":".join(f"{b:02X}" for b in raw[:5])
+
+    # Heuristic protocol classification
+    if channel in (2, 26, 80) and rate == "1Mbps":
+        # BLE advertising channels: 2402, 2426, 2480 MHz
+        proto = "BLE Adv / 1M GFSK"
+    elif len(raw) >= 10 and raw[5] in (0x00, 0x0F, 0xC1, 0xC2, 0xD1, 0x4F) and rate == "2Mbps":
+        proto = "Logitech Unifying / HID"
+    elif raw[0] in (0xAA, 0x55, 0xAB, 0x54):
+        proto = "Enhanced ShockBurst (ESB)"
+    elif sum(1 for b in raw[:16] if 32 <= b <= 126) >= 10:
+        proto = "Telemetry / ASCII Frame"
+    else:
+        proto = f"GFSK Raw ({rate})"
+
+    summary = f"Addr~[{addr_guess}] | H={shannon_entropy(raw):.2f}b/B | {ascii_chars}"
+    return {"protocol": proto, "ascii": ascii_chars, "summary": summary, "entropy": round(shannon_entropy(raw), 2)}
+
+
+def dewhiten_ble(data: bytes, ble_channel: int) -> bytes:
+    """Apply BLE 7-bit LFSR de-whitening (x^7 + x^4 + 1) for a given BLE channel."""
+    lfsr = (ble_channel & 0x3F) | 0x40
+    out = bytearray(len(data))
+    for i, b in enumerate(data):
+        val = 0
+        for bit in range(8):
+            msb = (lfsr >> 6) & 1
+            lfsr = ((lfsr << 1) & 0x7F) | msb
+            if msb:
+                lfsr ^= 0x10  # x^4 feedback
+            in_bit = (b >> bit) & 1
+            val |= (in_bit ^ msb) << bit
+        out[i] = val
+    return bytes(out)
+
+
+def write_nrf24_pcap(path: str, packets: List[Dict[str, Any]]) -> int:
+    """Export captured NRF24 frames to a Wireshark-readable .pcap file (DLT_USER0=147)."""
+    import time as _time
+    # Global header: magic, v2.4, tz=0, sigfigs=0, snaplen=256, network=147 (DLT_USER0)
+    hdr = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 256, 147)
+    count = 0
+    with open(path, "wb") as fh:
+        fh.write(hdr)
+        base_ts = int(_time.time())
+        for idx, pkt in enumerate(packets):
+            hex_str = str(pkt.get("hex", ""))
+            try:
+                raw = bytes.fromhex(hex_str)
+            except ValueError:
+                continue
+            ch = int(pkt.get("channel", 0)) & 0xFF
+            pipe = int(pkt.get("pipe", 0)) & 0xFF
+            # Prepend 2-byte metadata header (ch, pipe) + raw payload
+            frame = bytes([ch, pipe]) + raw
+            rec_hdr = struct.pack("<IIII", base_ts + idx, 0, len(frame), len(frame))
+            fh.write(rec_hdr)
+            fh.write(frame)
+            count += 1
+    return count
 
 
 class GhostTelemetryParser:
@@ -413,6 +485,58 @@ class GhostTelemetryParser:
             val = int(m_psram.group(1))
             kb = val * 1024 if m_psram.group(2) == "MB" else val
             events.append(ParsedEvent("memory", {"psram_free_kb": kb}))
+            return events
+
+        if "Starting 126-Channel RF Activity Sweep" in clean:
+            events.append(ParsedEvent("nrf24_sweep_start", {}))
+            return events
+        if "Sweep complete (126/126 channels scanned)" in clean:
+            events.append(ParsedEvent("nrf24_sweep_complete", {}))
+            return events
+
+        m_sniff_state = re.match(r"^\[NRF24_SNIFF\]\s+(STARTED|STOPPED)(.*)$", clean)
+        if m_sniff_state:
+            events.append(ParsedEvent("nrf24_sniff_state", {
+                "state": m_sniff_state.group(1),
+                "details": m_sniff_state.group(2).strip(),
+            }))
+            return events
+
+        if clean.startswith("[NRF24_SWEEP]"):
+            raw_vals = clean[len("[NRF24_SWEEP]"):].strip().split(",")
+            bins: List[int] = []
+            for v in raw_vals[:126]:
+                try:
+                    bins.append(int(v.strip()))
+                except ValueError:
+                    bins.append(0)
+            if len(bins) == 126:
+                events.append(ParsedEvent("nrf24_sweep_fast", {"bins": bins}))
+            return events
+
+        m_pkt = re.match(
+            r"^\[NRF24_PKT\]\s+ch=(\d+)\s+(?:pipe=(\d+)\s+)?rate=([^\s]+)\s+(?:rpd=(\d+)\s+)?hex=([0-9A-Fa-f]+)$",
+            clean,
+        )
+        if m_pkt:
+            ch = int(m_pkt.group(1))
+            pipe = int(m_pkt.group(2)) if m_pkt.group(2) is not None else 0
+            rate = m_pkt.group(3)
+            rpd = int(m_pkt.group(4)) if m_pkt.group(4) is not None else 0
+            hex_str = m_pkt.group(5).upper()
+            dec = decode_nrf24_packet(ch, rate, hex_str)
+            events.append(ParsedEvent("nrf24_packet", {
+                "channel": ch,
+                "freq_mhz": 2400 + ch,
+                "pipe": pipe,
+                "rate": rate,
+                "rpd": rpd,
+                "hex": hex_str,
+                "protocol": dec["protocol"],
+                "ascii": dec["ascii"],
+                "summary": dec["summary"],
+                "entropy": dec["entropy"],
+            }))
             return events
 
         if "HARDWARE UNRESPONSIVE" in clean or "MODULE CONNECTED & RESPONSIVE" in clean or "0x00 CONFIG" in clean:

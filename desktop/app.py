@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -47,7 +48,16 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from database import GhostDatabase
-from parsers import GhostTelemetryParser, decode_mirror_pixels
+from dsp import (
+    analyze_spectrum_metrics,
+    analyze_temperature_series,
+    estimate_ble_distance,
+    process_waterfall_matrix,
+    recommend_wifi_channel,
+    smooth_spectrum,
+)
+from oui import lookup_oui
+from parsers import GhostTelemetryParser, decode_mirror_pixels, write_nrf24_pcap
 from serial_comm import GhostSDRInterface, GhostSerialTransceiver
 from theme import APP_STYLESHEET, PALETTE
 
@@ -170,6 +180,12 @@ class GhostCommandCenterWindow(QMainWindow):
         self.known_bles: Dict[str, int] = {}
         self.temp_points: deque = deque(maxlen=120)
         self.sweep_bins: Dict[int, int] = {}
+        self.nrf_peak_hold: Dict[int, int] = {}
+        self.nrf_ema_state = None
+        self.nrf_waterfall_history: deque = deque(maxlen=120)
+        self.wifi_aps_cache: Dict[str, dict] = {}
+        self.foxhunt_target: str = ""
+        self.nrf_pkt_counter: int = 0
         self.cmd_history: List[str] = []
         self._history_idx: int = -1
         self.nav_buttons: List[QPushButton] = []
@@ -177,6 +193,8 @@ class GhostCommandCenterWindow(QMainWindow):
 
         self.temp_poll_timer = QTimer(self)
         self.temp_poll_timer.timeout.connect(self._poll_temperature)
+        self.nrf_live_timer = QTimer(self)
+        self.nrf_live_timer.timeout.connect(self._poll_nrf_sweep)
         self._profile_refresh_timer = QTimer(self)
         self._profile_refresh_timer.setSingleShot(True)
         self._profile_refresh_timer.timeout.connect(
@@ -263,7 +281,7 @@ class GhostCommandCenterWindow(QMainWindow):
         body.addWidget(self.stack, 1)
         root_layout.addLayout(body, 1)
 
-        # Build all 19 views cleanly
+        # Build all 21 views cleanly
         views = [
             ("Dashboard", self._view_dashboard()),
             ("Device & Serial", self._view_serial()),
@@ -274,7 +292,9 @@ class GhostCommandCenterWindow(QMainWindow):
             ("Wi-Fi Discovery", self._view_wifi()),
             ("Rogue & Deauth", self._view_security()),
             ("BLE Lab", self._view_ble()),
-            ("NRF24 RF Spectrum", self._view_nrf24()),
+            ("NRF24 RF Spectrum", self._view_nrf24_spectrum()),
+            ("NRF24 Waterfall", self._view_nrf24_waterfall()),
+            ("NRF24 Signal Capture", self._view_nrf24_capture()),
             ("SDR Interface", self._view_sdr()),
             ("IR / NFC / Sub-GHz", self._view_rf_misc()),
             ("BadUSB / USB HID", self._view_usb()),
@@ -716,6 +736,10 @@ class GhostCommandCenterWindow(QMainWindow):
             else:
                 b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             bar.addWidget(b)
+        self.wifi_dsp_lbl = QLabel("Cleanest 2.4G Ch: --")
+        self.wifi_dsp_lbl.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace;")
+        bar.addStretch(1)
+        bar.addWidget(self.wifi_dsp_lbl)
         cl.addLayout(bar)
 
         self.wifi_table = QTableWidget(0, 7)
@@ -723,6 +747,22 @@ class GhostCommandCenterWindow(QMainWindow):
         self.wifi_table.setSortingEnabled(True)
         self.wifi_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         cl.addWidget(self.wifi_table, 2)
+
+        fox_row = QHBoxLayout()
+        fox_row.addWidget(QLabel("RF Foxhunt Target MAC:"))
+        self.foxhunt_input = QLineEdit()
+        self.foxhunt_input.setPlaceholderText("AA:BB:CC:DD:EE:FF (or click Lock Selected AP)")
+        self.foxhunt_input.setMaximumWidth(220)
+        fox_row.addWidget(self.foxhunt_input)
+        b_lock = QPushButton("Lock Selected AP")
+        b_lock.clicked.connect(self._lock_selected_foxhunt_ap)
+        fox_row.addWidget(b_lock)
+        self.foxhunt_bar = QProgressBar()
+        self.foxhunt_bar.setRange(0, 100)
+        self.foxhunt_bar.setValue(0)
+        self.foxhunt_bar.setFormat("Signal: -- dBm")
+        fox_row.addWidget(self.foxhunt_bar, 1)
+        cl.addLayout(fox_row)
 
         self.wifi_report_log = QPlainTextEdit()
         self.wifi_report_log.setReadOnly(True)
@@ -792,6 +832,10 @@ class GhostCommandCenterWindow(QMainWindow):
             else:
                 b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             bar.addWidget(b)
+        self.wifi_dsp_lbl = QLabel("Cleanest 2.4G Ch: --")
+        self.wifi_dsp_lbl.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace;")
+        bar.addStretch(1)
+        bar.addWidget(self.wifi_dsp_lbl)
         cl.addLayout(bar)
 
         self.ble_table = QTableWidget(0, 5)
@@ -809,34 +853,307 @@ class GhostCommandCenterWindow(QMainWindow):
         lay.addWidget(card)
         return w
 
-    def _view_nrf24(self) -> QWidget:
+    def _view_nrf24_spectrum(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
 
-        card, cl = make_card("NRF24L01+PA+LNA 2.4 GHz RF Spectrum Analyzer (SPI2)")
-        top = QHBoxLayout()
+        # Rigol RSA-style instrument telemetry header
+        hdr_card, hdr_l = make_card("NRF24L01+PA+LNA 2.4 GHz Real-Time Spectrum Analyzer (SPI2)")
+        hdr_row = QHBoxLayout()
         self.nrf_badge = QLabel("HW DEPENDENT / UNPROBED")
         self.nrf_badge.setObjectName("BadgeSimulated")
-        top.addWidget(self.nrf_badge)
-        top.addStretch(1)
+        hdr_row.addWidget(self.nrf_badge)
+        self.nrf_spec_readout = QLabel(
+            "Center: 2.4625 GHz   |   Span: 126.0 MHz (2.400 - 2.525 GHz)   |   Peak: --   |   Active Ch: 0"
+        )
+        self.nrf_spec_readout.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace; font-size: 11px;")
+        hdr_row.addWidget(self.nrf_spec_readout)
+        hdr_row.addStretch(1)
+        hdr_l.addLayout(hdr_row)
+        lay.addWidget(hdr_card)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
+        # Left: Full-height filled spectrum canvas
+        plot_card, plot_l = make_card("2.4 GHz Carrier Power & Max-Hold Envelope")
+        self.nrf_chart = MplChartWidget("2.4 GHz Spectrum Trace (0 - 125 CH / 2400 - 2525 MHz)")
+        plot_l.addWidget(self.nrf_chart, 1)
+        body.addWidget(plot_card, 4)
+
+        # Right: Rigol-style instrument control rail
+        ctrl_card, ctrl_l = make_card("Instrument Controls")
+        ctrl_card.setFixedWidth(250)
+
+        ctrl_l.addWidget(QLabel("Samples / Channel:"))
+        self.nrf_samples_combo = QComboBox()
+        self.nrf_samples_combo.addItems(["10", "25", "50", "100"])
+        self.nrf_samples_combo.setCurrentText("25")
+        ctrl_l.addWidget(self.nrf_samples_combo)
+
+        b_sweep = QPushButton("Single 126-Ch Sweep")
+        b_sweep.setObjectName("PrimaryBtn")
+        b_sweep.clicked.connect(lambda: self._send_cmd(f"nrf24lab sweep {self.nrf_samples_combo.currentText()} fast"))
+        ctrl_l.addWidget(b_sweep)
+
+        self.nrf_spec_live_btn = QPushButton("Live Sweep: OFF")
+        self.nrf_spec_live_btn.setCheckable(True)
+        self.nrf_spec_live_btn.toggled.connect(self._toggle_nrf_live_sweep)
+        ctrl_l.addWidget(self.nrf_spec_live_btn)
+
+        self.nrf_ema_chk = QCheckBox("DSP Trace Avg (EMA)")
+        self.nrf_ema_chk.setChecked(True)
+        self.nrf_ema_chk.toggled.connect(lambda _: self._redraw_nrf_chart())
+        ctrl_l.addWidget(self.nrf_ema_chk)
+
+        self.nrf_hanning_chk = QCheckBox("Hanning Spectral Filter")
+        self.nrf_hanning_chk.setChecked(True)
+        self.nrf_hanning_chk.toggled.connect(lambda _: self._redraw_nrf_chart())
+        ctrl_l.addWidget(self.nrf_hanning_chk)
+
+        self.nrf_max_hold_chk = QCheckBox("Max-Hold Envelope")
+        self.nrf_max_hold_chk.setChecked(True)
+        self.nrf_max_hold_chk.toggled.connect(lambda _: self._redraw_nrf_chart())
+        ctrl_l.addWidget(self.nrf_max_hold_chk)
+
+        self.nrf_markers_chk = QCheckBox("Wi-Fi / BLE Band Markers")
+        self.nrf_markers_chk.setChecked(True)
+        self.nrf_markers_chk.toggled.connect(lambda _: self._redraw_nrf_chart())
+        ctrl_l.addWidget(self.nrf_markers_chk)
+
+        b_rst_peak = QPushButton("Reset Max-Hold Peak")
+        b_rst_peak.clicked.connect(self._reset_nrf_peak_hold)
+        ctrl_l.addWidget(b_rst_peak)
+
         for label, cmd in [
             ("Inspect Registers", "nrf24lab diag"),
-            ("126-Ch Sweep", "nrf24lab sweep 10"),
             ("SPI2 Echo Diagnostic", "nrf24lab benchmark 100"),
+            ("TFT Spectrum ON", "nrf24lab screen on"),
+            ("TFT Spectrum OFF", "nrf24lab screen off"),
         ]:
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
-            top.addWidget(b)
-        cl.addLayout(top)
+            ctrl_l.addWidget(b)
 
-        self.nrf_chart = MplChartWidget("2.4 GHz Carrier Activity (2400 - 2525 MHz)")
-        cl.addWidget(self.nrf_chart, 2)
+        ctrl_l.addWidget(QLabel("Register / SPI2 Log:"))
         self.nrf_log = QPlainTextEdit()
         self.nrf_log.setReadOnly(True)
         self.nrf_log.setMaximumBlockCount(400)
-        cl.addWidget(self.nrf_log, 1)
-        lay.addWidget(card)
+        ctrl_l.addWidget(self.nrf_log, 1)
+
+        body.addWidget(ctrl_card)
+        lay.addLayout(body, 1)
+        return w
+
+    def _view_nrf24_waterfall(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        hdr_card, hdr_l = make_card("NRF24L01+PA+LNA 2.4 GHz Waterfall Spectrogram (SDR# / RSA View)")
+        hdr_row = QHBoxLayout()
+        self.nrf_wf_readout = QLabel("Center: 2.4625 GHz   |   Span: 126.0 MHz   |   Sweeps: 0 / 120   |   Mode: IDLE")
+        self.nrf_wf_readout.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace; font-size: 11px;")
+        hdr_row.addWidget(self.nrf_wf_readout)
+        hdr_row.addStretch(1)
+        hdr_l.addLayout(hdr_row)
+        lay.addWidget(hdr_card)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
+        # Left: Linked mini-spectrum + full-height waterfall with colorbar
+        wf_card, wf_l = make_card("Time-Frequency Waterfall & Synchronized Spectrum")
+        self.nrf_wf_figure = Figure(figsize=(7, 5), dpi=100, facecolor=PALETTE["bg_surface"])
+        self.nrf_wf_canvas = FigureCanvas(self.nrf_wf_figure)
+        self.nrf_wf_canvas.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.nrf_wf_canvas.setMinimumSize(200, 200)
+        gs = self.nrf_wf_figure.add_gridspec(2, 2, height_ratios=[1, 3.4], width_ratios=[40, 1.2], hspace=0.08, wspace=0.03)
+        self.nrf_wf_top_ax = self.nrf_wf_figure.add_subplot(gs[0, 0])
+        self.nrf_wf_ax = self.nrf_wf_figure.add_subplot(gs[1, 0], sharex=self.nrf_wf_top_ax)
+        self.nrf_wf_cax = self.nrf_wf_figure.add_subplot(gs[1, 1])
+        self.nrf_wf_figure.subplots_adjust(left=0.06, right=0.94, top=0.95, bottom=0.09)
+        wf_l.addWidget(self.nrf_wf_canvas, 1)
+        body.addWidget(wf_card, 4)
+
+        # Right: Waterfall control rail
+        ctrl_card, ctrl_l = make_card("Waterfall Controls")
+        ctrl_card.setFixedWidth(250)
+
+        self.nrf_live_btn = QPushButton("Live Waterfall: OFF")
+        self.nrf_live_btn.setCheckable(True)
+        self.nrf_live_btn.toggled.connect(self._toggle_nrf_live_sweep)
+        ctrl_l.addWidget(self.nrf_live_btn)
+
+        b_once = QPushButton("Capture Single Row")
+        b_once.setObjectName("PrimaryBtn")
+        b_once.clicked.connect(lambda: self._send_cmd("nrf24lab sweep 25 fast"))
+        ctrl_l.addWidget(b_once)
+
+        self.nrf_wf_smooth_chk = QCheckBox("DSP Spectral Smoothing")
+        self.nrf_wf_smooth_chk.setChecked(True)
+        self.nrf_wf_smooth_chk.toggled.connect(lambda _: self._redraw_nrf_waterfall())
+        ctrl_l.addWidget(self.nrf_wf_smooth_chk)
+
+        self.nrf_wf_persist_lbl = QLabel("Persistence Decay: 0.25")
+        ctrl_l.addWidget(self.nrf_wf_persist_lbl)
+        self.nrf_wf_persist = QSlider(Qt.Orientation.Horizontal)
+        self.nrf_wf_persist.setRange(0, 75)
+        self.nrf_wf_persist.setValue(25)
+        self.nrf_wf_persist.valueChanged.connect(self._on_wf_persist_changed)
+        ctrl_l.addWidget(self.nrf_wf_persist)
+
+        ctrl_l.addWidget(QLabel("Poll Interval:"))
+        self.nrf_wf_interval = QComboBox()
+        self.nrf_wf_interval.addItems(["1500 ms", "2500 ms", "4000 ms"])
+        self.nrf_wf_interval.setCurrentText("2500 ms")
+        self.nrf_wf_interval.currentTextChanged.connect(self._update_nrf_poll_interval)
+        ctrl_l.addWidget(self.nrf_wf_interval)
+
+        ctrl_l.addWidget(QLabel("Colormap:"))
+        self.nrf_wf_cmap = QComboBox()
+        self.nrf_wf_cmap.addItems(["turbo", "jet", "inferno", "viridis", "plasma"])
+        self.nrf_wf_cmap.currentTextChanged.connect(lambda _: self._redraw_nrf_waterfall())
+        ctrl_l.addWidget(self.nrf_wf_cmap)
+
+        ctrl_l.addWidget(QLabel("Interpolation:"))
+        self.nrf_wf_interp = QComboBox()
+        self.nrf_wf_interp.addItems(["bilinear", "nearest", "bicubic"])
+        self.nrf_wf_interp.currentTextChanged.connect(lambda _: self._redraw_nrf_waterfall())
+        ctrl_l.addWidget(self.nrf_wf_interp)
+
+        self.nrf_wf_gain_lbl = QLabel("Contrast / Gain: 1.0x")
+        ctrl_l.addWidget(self.nrf_wf_gain_lbl)
+        self.nrf_wf_gain = QSlider(Qt.Orientation.Horizontal)
+        self.nrf_wf_gain.setRange(10, 30)
+        self.nrf_wf_gain.setValue(10)
+        self.nrf_wf_gain.valueChanged.connect(self._on_wf_gain_changed)
+        ctrl_l.addWidget(self.nrf_wf_gain)
+
+        b_clr = QPushButton("Clear Waterfall")
+        b_clr.clicked.connect(self._clear_nrf_waterfall)
+        ctrl_l.addWidget(b_clr)
+
+        b_png = QPushButton("Export Waterfall PNG")
+        b_png.clicked.connect(self._export_nrf_waterfall_png)
+        ctrl_l.addWidget(b_png)
+
+        ctrl_l.addStretch(1)
+        body.addWidget(ctrl_card)
+        lay.addLayout(body, 1)
+        self._redraw_nrf_waterfall()
+        return w
+
+    def _view_nrf24_capture(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        cap_card, cap_l = make_card("NRF24 2.4 GHz Signal Capture & Protocol Decoder (GFSK / ShockBurst / BLE)")
+        cap_top = QHBoxLayout()
+
+        cap_top.addWidget(QLabel("Preset:"))
+        self.nrf_sniff_preset = QComboBox()
+        self.nrf_sniff_preset.addItems([
+            "Custom",
+            "BLE Adv Ch37 (CH 2)",
+            "BLE Adv Ch38 (CH 26)",
+            "BLE Adv Ch39 (CH 80)",
+            "Wi-Fi Ch1 (CH 12)",
+            "Wi-Fi Ch6 (CH 37)",
+            "Wi-Fi Ch11 (CH 62)",
+        ])
+        self.nrf_sniff_preset.currentTextChanged.connect(self._apply_nrf_sniff_preset)
+        cap_top.addWidget(self.nrf_sniff_preset)
+
+        cap_top.addWidget(QLabel("Ch (0-125):"))
+        self.nrf_sniff_ch = QSpinBox()
+        self.nrf_sniff_ch.setRange(0, 125)
+        self.nrf_sniff_ch.setValue(2)
+        cap_top.addWidget(self.nrf_sniff_ch)
+
+        cap_top.addWidget(QLabel("Rate:"))
+        self.nrf_sniff_rate = QComboBox()
+        self.nrf_sniff_rate.addItems(["1Mbps", "2Mbps", "250kbps"])
+        cap_top.addWidget(self.nrf_sniff_rate)
+
+        b_start = QPushButton("Start Capture")
+        b_start.setObjectName("PrimaryBtn")
+        b_start.clicked.connect(self._start_nrf_sniff)
+        cap_top.addWidget(b_start)
+
+        b_hop_ble = QPushButton("Hop BLE")
+        b_hop_ble.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop ble {self.nrf_sniff_rate.currentText()}"))
+        cap_top.addWidget(b_hop_ble)
+
+        b_hop_all = QPushButton("Hop All")
+        b_hop_all.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop all {self.nrf_sniff_rate.currentText()}"))
+        cap_top.addWidget(b_hop_all)
+
+        b_stop = QPushButton("Stop Capture")
+        b_stop.setObjectName("DangerBtn")
+        b_stop.clicked.connect(lambda: self._send_cmd("nrf24lab stop"))
+        cap_top.addWidget(b_stop)
+
+        b_clear = QPushButton("Clear")
+        b_clear.clicked.connect(self._clear_nrf_packets)
+        cap_top.addWidget(b_clear)
+
+        b_exp = QPushButton("Export CSV")
+        b_exp.clicked.connect(self._export_nrf_packets_csv)
+        cap_top.addWidget(b_exp)
+
+        b_pcap = QPushButton("Export PCAP")
+        b_pcap.clicked.connect(self._export_nrf_packets_pcap)
+        cap_top.addWidget(b_pcap)
+
+        cap_top.addStretch(1)
+        self.nrf_pkt_count_lbl = QLabel("0 pkts")
+        self.nrf_pkt_count_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-family: 'Consolas', monospace;")
+        cap_top.addWidget(self.nrf_pkt_count_lbl)
+
+        self.nrf_sniff_status = QLabel("IDLE")
+        self.nrf_sniff_status.setObjectName("BadgeSimulated")
+        cap_top.addWidget(self.nrf_sniff_status)
+        cap_l.addLayout(cap_top)
+
+        flt_row = QHBoxLayout()
+        flt_row.addWidget(QLabel("Filter:"))
+        self.nrf_pkt_filter = QLineEdit()
+        self.nrf_pkt_filter.setPlaceholderText("Filter by protocol, channel, ASCII, or hex...")
+        self.nrf_pkt_filter.textChanged.connect(self._filter_nrf_packets)
+        flt_row.addWidget(self.nrf_pkt_filter)
+        cap_l.addLayout(flt_row)
+
+        self.nrf_pkt_table = QTableWidget(0, 7)
+        self.nrf_pkt_table.setHorizontalHeaderLabels(
+            ["#", "Time", "Ch / Freq", "Rate", "Protocol Decode", "Address / Summary", "Raw Hex (32B)"]
+        )
+        self.nrf_pkt_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.nrf_pkt_table.horizontalHeader().setStretchLastSection(True)
+        self.nrf_pkt_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.nrf_pkt_table.setColumnWidth(0, 48)
+        self.nrf_pkt_table.setColumnWidth(1, 75)
+        self.nrf_pkt_table.setColumnWidth(2, 105)
+        self.nrf_pkt_table.setColumnWidth(3, 68)
+        self.nrf_pkt_table.setColumnWidth(4, 175)
+        self.nrf_pkt_table.setColumnWidth(5, 240)
+        self.nrf_pkt_table.itemSelectionChanged.connect(self._inspect_selected_nrf_packet)
+        cap_l.addWidget(self.nrf_pkt_table, 3)
+
+        lay.addWidget(cap_card, 3)
+
+        insp_card, insp_l = make_card("Packet Hex / ASCII & Bitfield Inspector (Select a frame above)")
+        self.nrf_pkt_inspector = QPlainTextEdit()
+        self.nrf_pkt_inspector.setReadOnly(True)
+        self.nrf_pkt_inspector.setStyleSheet("font-family: 'Consolas', monospace; font-size: 11px;")
+        self.nrf_pkt_inspector.setPlainText("Select any captured frame in the table above to inspect its 32-byte Hex + ASCII dump and decoded fields.")
+        insp_l.addWidget(self.nrf_pkt_inspector)
+        lay.addWidget(insp_card, 1)
         return w
 
     def _view_sdr(self) -> QWidget:
@@ -1002,16 +1319,35 @@ class GhostCommandCenterWindow(QMainWindow):
         row = QHBoxLayout()
         b_clear = QPushButton("Clear View")
         b_clear.clicked.connect(lambda: self.timeline_table.setRowCount(0))
+        b_rep_t = QPushButton("Replay DB Temp")
+        b_rep_t.clicked.connect(self._replay_db_temp)
+        b_rep_s = QPushButton("Replay DB Spectrum")
+        b_rep_s.clicked.connect(self._replay_db_spectrum)
         b_exp_j = QPushButton("Export Timeline JSON")
         b_exp_j.clicked.connect(self._export_timeline_json)
         b_exp_b = QPushButton("Export Full Session Bundle")
         b_exp_b.setObjectName("PrimaryBtn")
         b_exp_b.clicked.connect(self._export_bundle_json)
         row.addWidget(b_clear)
+        row.addWidget(b_rep_t)
+        row.addWidget(b_rep_s)
         row.addStretch(1)
         row.addWidget(b_exp_j)
         row.addWidget(b_exp_b)
         cl.addLayout(row)
+
+        alert_row = QHBoxLayout()
+        alert_row.addWidget(QLabel("Alert Rules:"))
+        self.alert_temp_chk = QCheckBox("High Temp > 75 C")
+        self.alert_temp_chk.setChecked(True)
+        alert_row.addWidget(self.alert_temp_chk)
+        alert_row.addWidget(QLabel("Watchlist MAC:"))
+        self.alert_mac_input = QLineEdit()
+        self.alert_mac_input.setPlaceholderText("Optional target MAC (e.g., AA:BB:CC:11:22:33)")
+        self.alert_mac_input.setMaximumWidth(240)
+        alert_row.addWidget(self.alert_mac_input)
+        alert_row.addStretch(1)
+        cl.addLayout(alert_row)
 
         self.timeline_table = QTableWidget(0, 4)
         self.timeline_table.setHorizontalHeaderLabels(["Timestamp", "Subsystem", "Severity", "Details"])
@@ -1421,6 +1757,9 @@ class GhostCommandCenterWindow(QMainWindow):
             if d.get("valid"):
                 self.temp_points.append(c)
                 self._redraw_temp_chart()
+            if c > 75.0 and getattr(self, "alert_temp_chk", None) and self.alert_temp_chk.isChecked():
+                self._append_timeline("THERMAL_ALERT", "HIGH", f"ESP32-S3 Die Temp reached {c:.1f} C (> 75 C)")
+                self.status_bar.showMessage(f"ALERT: High Die Temp {c:.1f} C")
                 self.db.log_temp_sample(
                     c, f,
                     min_c if min_c is not None else c,
@@ -1433,6 +1772,9 @@ class GhostCommandCenterWindow(QMainWindow):
             self.temp_now_lbl.setText(f"{d['temp_c']:.1f} C ({d['temp_f']:.1f} F) [{d['band']}]")
             self.temp_points.append(float(d["temp_c"]))
             self._redraw_temp_chart()
+            if c > 75.0 and getattr(self, "alert_temp_chk", None) and self.alert_temp_chk.isChecked():
+                self._append_timeline("THERMAL_ALERT", "HIGH", f"ESP32-S3 Die Temp reached {c:.1f} C (> 75 C)")
+                self.status_bar.showMessage(f"ALERT: High Die Temp {c:.1f} C")
         elif kind == "wifi_ap":
             self._upsert_wifi(d)
         elif kind == "ble_device":
@@ -1447,10 +1789,59 @@ class GhostCommandCenterWindow(QMainWindow):
                 self.nrf_badge.setObjectName("BadgeLive")
             self.nrf_badge.style().unpolish(self.nrf_badge)
             self.nrf_badge.style().polish(self.nrf_badge)
+        elif kind == "nrf24_sweep_start":
+            self.sweep_bins.clear()
         elif kind == "nrf24_sweep_bin":
-            self.sweep_bins[d["channel"]] = d["activity_pct"]
-            self.db.log_nrf24_bin(d["channel"], d["freq_mhz"], d["activity_pct"])
+            ch = d["channel"]
+            pct = d["activity_pct"]
+            self.sweep_bins[ch] = pct
+            if pct > self.nrf_peak_hold.get(ch, 0):
+                self.nrf_peak_hold[ch] = pct
+            self.db.log_nrf24_bin(ch, d["freq_mhz"], pct)
             self._redraw_nrf_chart()
+        elif kind == "nrf24_sweep_fast":
+            for ch, pct in enumerate(d["bins"]):
+                self.sweep_bins[ch] = pct
+                if pct > self.nrf_peak_hold.get(ch, 0):
+                    self.nrf_peak_hold[ch] = pct
+                if pct > 0:
+                    self.db.log_nrf24_bin(ch, 2400 + ch, pct)
+            self._redraw_nrf_chart()
+        elif kind == "nrf24_sweep_complete":
+            row = [self.sweep_bins.get(c, 0) for c in range(126)]
+            self.nrf_waterfall_history.append(row)
+            self._redraw_nrf_chart()
+            self._redraw_nrf_waterfall()
+        elif kind == "nrf24_sniff_state":
+            state = d["state"]
+            if state == "STARTED":
+                self.nrf_sniff_status.setText(f"SNIFFING ({d['details']})")
+                self.nrf_sniff_status.setObjectName("BadgeLive")
+            else:
+                self.nrf_sniff_status.setText("IDLE")
+                self.nrf_sniff_status.setObjectName("BadgeSimulated")
+            self.nrf_sniff_status.style().unpolish(self.nrf_sniff_status)
+            self.nrf_sniff_status.style().polish(self.nrf_sniff_status)
+        elif kind == "nrf24_packet":
+            self.nrf_pkt_counter += 1
+            ts = time.strftime("%H:%M:%S")
+            self.nrf_pkt_table.insertRow(0)
+            vals = [
+                str(self.nrf_pkt_counter),
+                ts,
+                f"CH {d['channel']} ({d['freq_mhz']})",
+                d["rate"],
+                d["protocol"],
+                d["summary"],
+                d["hex"],
+            ]
+            for idx, val in enumerate(vals):
+                self.nrf_pkt_table.setItem(0, idx, QTableWidgetItem(val))
+            while self.nrf_pkt_table.rowCount() > 300:
+                self.nrf_pkt_table.removeRow(self.nrf_pkt_table.rowCount() - 1)
+            self.nrf_pkt_count_lbl.setText(f"{self.nrf_pkt_table.rowCount()} pkts")
+            if self.nrf_pkt_filter.text().strip():
+                self._filter_nrf_packets(self.nrf_pkt_filter.text())
         elif kind == "profile_row":
             self._upsert_profile(d)
         elif kind == "selftest_row":
@@ -1482,7 +1873,8 @@ class GhostCommandCenterWindow(QMainWindow):
 
     def _upsert_wifi(self, d: dict) -> None:
         bssid = d["bssid"]
-        vals = [bssid, d["ssid"], str(d["channel"]), str(d["rssi"]), d["security"], d["vendor"], d["threat"]]
+        vendor = d["vendor"] or lookup_oui(bssid)
+        vals = [bssid, d["ssid"], str(d["channel"]), str(d["rssi"]), d["security"], vendor, d["threat"]]
         was_sorting = self.wifi_table.isSortingEnabled()
         self.wifi_table.setSortingEnabled(False)
         try:
@@ -1495,15 +1887,27 @@ class GhostCommandCenterWindow(QMainWindow):
                 self.wifi_table.setItem(row, c, QTableWidgetItem(v))
         finally:
             self.wifi_table.setSortingEnabled(was_sorting)
+        self.wifi_aps_cache[bssid] = d
+        best_ch, best_load = recommend_wifi_channel(self.wifi_aps_cache.values())
+        self.wifi_dsp_lbl.setText(f"Cleanest 2.4G Ch: CH {best_ch} (Interference: {best_load})")
         self.kpi_aps.setText(str(len(self.known_aps)))
+        self._update_foxhunt_rssi(bssid, int(d["rssi"]), d["ssid"])
+        self._check_watchlist_mac(bssid, f"WiFi {d['ssid']} ({d['rssi']} dBm)")
         self.db.log_ap(
             bssid, d["ssid"], int(d["channel"]), int(d["rssi"]), d["security"],
-            0 if d["threat"] in ("CLEAN", "NONE") else 1, d["threat"], d["vendor"],
+            0 if d["threat"] in ("CLEAN", "NONE") else 1, d["threat"], vendor,
         )
 
     def _upsert_ble(self, d: dict) -> None:
         mac = d["mac"]
-        vals = [mac, d["name"], str(d["rssi"]), d["dev_type"], d["details"]]
+        dist_m, zone = estimate_ble_distance(int(d["rssi"]))
+        oui = lookup_oui(mac)
+        oui_tag = f"[{oui}] " if oui else ""
+        prox_tag = f"[{zone} ~{dist_m}m] " if dist_m > 0 else ""
+        details = f"{oui_tag}{prox_tag}{d['details']}"
+        vals = [mac, d["name"], str(d["rssi"]), d["dev_type"], details]
+        self._update_foxhunt_rssi(mac, int(d["rssi"]), d["name"])
+        self._check_watchlist_mac(mac, f"BLE {d['name']} ({d['rssi']} dBm)")
         was_sorting = self.ble_table.isSortingEnabled()
         self.ble_table.setSortingEnabled(False)
         try:
@@ -1551,25 +1955,343 @@ class GhostCommandCenterWindow(QMainWindow):
         if self.temp_points:
             xs = list(range(len(self.temp_points)))
             ys = list(self.temp_points)
-            self.temp_chart.ax.plot(xs, ys, color=PALETTE["accent_amber"], linewidth=2.0, marker="o", markersize=3)
+            dsp_t = analyze_temperature_series(ys, self.temp_poll_spin.value())
+            self.temp_chart.ax.plot(xs, ys, color=PALETTE["accent_amber"], linewidth=1.6, marker="o", markersize=2.5, alpha=0.85, label="Raw Die Temp")
+            if dsp_t["ema"]:
+                self.temp_chart.ax.plot(xs, dsp_t["ema"], color=PALETTE["accent_cyan"], linewidth=1.8, linestyle="--", label="EMA Trend")
             self.temp_chart.ax.set_ylabel("C", color=PALETTE["text_secondary"], fontsize=8)
             y_lo = min(ys) - 3.0
             y_hi = max(ys) + 3.0
             self.temp_chart.ax.set_ylim(y_lo, y_hi)
             if len(xs) > 1:
                 self.temp_chart.ax.set_xlim(0, len(xs) - 1)
+            self.temp_chart.ax.legend(loc="upper left", fontsize=7, facecolor=PALETTE["bg_surface"], edgecolor=PALETTE["border_subtle"], labelcolor=PALETTE["text_primary"])
         self.temp_chart.canvas.draw_idle()
 
     def _redraw_nrf_chart(self) -> None:
-        self.nrf_chart.ax.clear()
+        ax = self.nrf_chart.ax
+        ax.clear()
         self.nrf_chart._style_axes()
-        if self.sweep_bins:
-            chs = sorted(self.sweep_bins.keys())
-            pcts = [self.sweep_bins[c] for c in chs]
-            self.nrf_chart.ax.bar(chs, pcts, color=PALETTE["accent_green"], width=0.8)
-            self.nrf_chart.ax.set_ylim(0, 100)
-            self.nrf_chart.ax.set_xlim(0, 125)
+        xs = list(range(126))
+        raw_ys = [self.sweep_bins.get(c, 0) for c in xs]
+
+        if any(raw_ys) or self.nrf_peak_hold:
+            alpha = 0.40 if self.nrf_ema_chk.isChecked() else 1.0
+            smoothed, self.nrf_ema_state = smooth_spectrum(
+                raw_ys,
+                prev_ema=self.nrf_ema_state if self.nrf_ema_chk.isChecked() else None,
+                alpha=alpha,
+                spatial_smooth=self.nrf_hanning_chk.isChecked(),
+            )
+            ys = smoothed.tolist()
+            metrics = analyze_spectrum_metrics(ys)
+
+            ax.fill_between(xs, ys, 0, color=PALETTE["accent_cyan"], alpha=0.28, label="DSP Carrier")
+            ax.plot(xs, ys, color=PALETTE["accent_cyan"], linewidth=1.6)
+
+            if self.nrf_max_hold_chk.isChecked() and self.nrf_peak_hold:
+                peaks = [self.nrf_peak_hold.get(c, 0) for c in xs]
+                ax.plot(xs, peaks, color=PALETTE["accent_amber"], linewidth=1.1, linestyle="--", alpha=0.9, label="Max-Hold")
+
+            if self.nrf_markers_chk.isChecked():
+                for ch_m, lbl, col in [
+                    (12, "WiFi Ch1", "#38bdf8"),
+                    (37, "WiFi Ch6", "#38bdf8"),
+                    (62, "WiFi Ch11", "#38bdf8"),
+                    (2, "BLE37", "#c084fc"),
+                    (26, "BLE38", "#c084fc"),
+                    (80, "BLE39", "#c084fc"),
+                ]:
+                    ax.axvline(ch_m, color=col, linestyle=":", linewidth=0.9, alpha=0.65)
+                    ax.text(ch_m + 0.8, 96, lbl, color=col, fontsize=7, va="top")
+
+            peak_ch = int(metrics["peak_ch"])
+            peak_val = float(metrics["peak_val"])
+            if peak_val > 0:
+                ax.scatter([peak_ch], [peak_val], color=PALETTE["accent_amber"], s=36, zorder=5, marker="D")
+                ax.annotate(
+                    f"PK CH{peak_ch} ({2400 + peak_ch} MHz: {peak_val:.1f}%)",
+                    xy=(peak_ch, peak_val),
+                    xytext=(min(peak_ch + 3, 90), min(peak_val + 8, 92)),
+                    color=PALETTE["accent_amber"],
+                    fontsize=8,
+                    fontweight="bold",
+                )
+            self.nrf_spec_readout.setText(
+                f"NoiseFloor: {metrics['noise_floor']}%  |  OBW: {metrics['obw_mhz']} MHz  |  "
+                f"Peak: CH {peak_ch} ({metrics['peak_freq_mhz']} MHz @ {peak_val:.1f}%)  |  "
+                f"Best WiFi: CH {metrics['best_wifi_ch']}"
+            )
+
+        ax.set_ylim(0, 102)
+        ax.set_xlim(0, 125)
+        ax.set_xticks([0, 20, 40, 60, 80, 100, 125])
+        ax.set_xticklabels(["2.400", "2.420", "2.440", "2.460", "2.480", "2.500", "2.525 GHz"])
+        ax.set_ylabel("Carrier %", color=PALETTE["text_secondary"], fontsize=8)
         self.nrf_chart.canvas.draw_idle()
+
+    def _redraw_nrf_waterfall(self) -> None:
+        top_ax = self.nrf_wf_top_ax
+        wf_ax = self.nrf_wf_ax
+        cax = self.nrf_wf_cax
+        top_ax.clear()
+        wf_ax.clear()
+        cax.clear()
+
+        for ax in (top_ax, wf_ax):
+            ax.set_facecolor(PALETTE["bg_console"])
+            ax.tick_params(colors=PALETTE["text_secondary"], labelsize=8)
+            for spine in ax.spines.values():
+                spine.set_color(PALETTE["border_subtle"])
+
+        xs = list(range(126))
+        raw_ys = [self.sweep_bins.get(c, 0) for c in xs]
+        ys_s, _ = smooth_spectrum(raw_ys, prev_ema=self.nrf_ema_state, alpha=0.5, spatial_smooth=self.nrf_wf_smooth_chk.isChecked())
+        ys = ys_s.tolist()
+        top_ax.fill_between(xs, ys, 0, color=PALETTE["accent_cyan"], alpha=0.32)
+        top_ax.plot(xs, ys, color=PALETTE["accent_cyan"], linewidth=1.3)
+        top_ax.set_ylim(0, 102)
+        top_ax.set_xlim(0, 125)
+        top_ax.grid(True, color=PALETTE["border_subtle"], linestyle="--", linewidth=0.5, alpha=0.6)
+        top_ax.tick_params(labelbottom=False)
+        top_ax.set_ylabel("Act %", color=PALETTE["text_secondary"], fontsize=8)
+
+        gain = self.nrf_wf_gain.value() / 10.0
+        vmax = max(20.0, 100.0 / gain)
+        cmap = self.nrf_wf_cmap.currentText()
+        interp = self.nrf_wf_interp.currentText()
+        persist = self.nrf_wf_persist.value() / 100.0
+
+        matrix = process_waterfall_matrix(
+            list(self.nrf_waterfall_history),
+            spatial_smooth=self.nrf_wf_smooth_chk.isChecked(),
+            persistence=persist,
+        )
+        im = wf_ax.imshow(
+            matrix,
+            aspect="auto",
+            cmap=cmap,
+            vmin=0,
+            vmax=vmax,
+            origin="upper",
+            extent=[0, 125, len(matrix), 0],
+            interpolation=interp,
+        )
+        for ch_m in (12, 37, 62):
+            wf_ax.axvline(ch_m, color="#ffffff", linestyle=":", linewidth=0.6, alpha=0.25)
+
+        wf_ax.set_xlim(0, 125)
+        wf_ax.set_xticks([0, 20, 40, 60, 80, 100, 125])
+        wf_ax.set_xticklabels(["2.400", "2.420", "2.440", "2.460", "2.480", "2.500", "2.525 GHz"])
+        wf_ax.set_xlabel("Frequency (GHz)", color=PALETTE["text_secondary"], fontsize=8)
+        wf_ax.set_ylabel("Sweep History", color=PALETTE["text_secondary"], fontsize=8)
+
+        cb = self.nrf_wf_figure.colorbar(im, cax=cax)
+        cb.ax.tick_params(colors=PALETTE["text_secondary"], labelsize=7)
+        cb.outline.set_edgecolor(PALETTE["border_subtle"])
+
+        mode = "LIVE" if self.nrf_live_btn.isChecked() else "IDLE"
+        self.nrf_wf_readout.setText(
+            f"Center: 2.4625 GHz   |   Span: 126.0 MHz   |   Sweeps: {len(self.nrf_waterfall_history)} / 120   |   Mode: {mode}"
+        )
+        self.nrf_wf_canvas.draw_idle()
+
+    def _on_wf_persist_changed(self, val: int) -> None:
+        self.nrf_wf_persist_lbl.setText(f"Persistence Decay: {val / 100.0:.2f}")
+        self._redraw_nrf_waterfall()
+
+    def _reset_nrf_peak_hold(self) -> None:
+        self.nrf_peak_hold.clear()
+        self._redraw_nrf_chart()
+
+    def _on_wf_gain_changed(self, val: int) -> None:
+        self.nrf_wf_gain_lbl.setText(f"Contrast / Gain: {val / 10.0:.1f}x")
+        self._redraw_nrf_waterfall()
+
+    def _update_nrf_poll_interval(self, text: str) -> None:
+        ms = int(text.split()[0])
+        if self.nrf_live_timer.isActive():
+            self.nrf_live_timer.start(ms)
+
+    def _clear_nrf_waterfall(self) -> None:
+        self.nrf_waterfall_history.clear()
+        self._redraw_nrf_waterfall()
+
+    def _export_nrf_waterfall_png(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Waterfall PNG", "nrf24_waterfall.png", "PNG Images (*.png)")
+        if path:
+            self.nrf_wf_figure.savefig(path, dpi=150, facecolor=self.nrf_wf_figure.get_facecolor())
+            self.status_bar.showMessage(f"Exported waterfall spectrogram to {path}")
+
+    def _toggle_nrf_live_sweep(self, checked: bool) -> None:
+        for btn, off_txt, on_txt in (
+            (self.nrf_live_btn, "Live Waterfall: OFF", "Live Waterfall: ON"),
+            (self.nrf_spec_live_btn, "Live Sweep: OFF", "Live Sweep: ON"),
+        ):
+            btn.blockSignals(True)
+            btn.setChecked(checked)
+            btn.setText(on_txt if checked else off_txt)
+            btn.setObjectName("PrimaryBtn" if checked else "")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+            btn.blockSignals(False)
+
+        if checked:
+            ms = int(self.nrf_wf_interval.currentText().split()[0])
+            self.nrf_live_timer.start(ms)
+            if self.serial.running:
+                self._send_cmd("nrf24lab sweep 25 fast")
+        else:
+            self.nrf_live_timer.stop()
+        self._redraw_nrf_waterfall()
+
+    def _poll_nrf_sweep(self) -> None:
+        if self.serial.running:
+            self._send_cmd("nrf24lab sweep 25 fast")
+
+    def _apply_nrf_sniff_preset(self, text: str) -> None:
+        presets = {
+            "BLE Adv Ch37 (CH 2)": (2, "1Mbps"),
+            "BLE Adv Ch38 (CH 26)": (26, "1Mbps"),
+            "BLE Adv Ch39 (CH 80)": (80, "1Mbps"),
+            "Wi-Fi Ch1 (CH 12)": (12, "2Mbps"),
+            "Wi-Fi Ch6 (CH 37)": (37, "2Mbps"),
+            "Wi-Fi Ch11 (CH 62)": (62, "2Mbps"),
+        }
+        if text in presets:
+            ch, rate = presets[text]
+            self.nrf_sniff_ch.setValue(ch)
+            self.nrf_sniff_rate.setCurrentText(rate)
+
+    def _start_nrf_sniff(self) -> None:
+        if self.nrf_live_btn.isChecked():
+            self._toggle_nrf_live_sweep(False)
+        ch = self.nrf_sniff_ch.value()
+        rate = self.nrf_sniff_rate.currentText()
+        self._send_cmd(f"nrf24lab sniff {ch} {rate}")
+
+    def _clear_nrf_packets(self) -> None:
+        self.nrf_pkt_table.setRowCount(0)
+        self.nrf_pkt_counter = 0
+        self.nrf_pkt_count_lbl.setText("0 pkts")
+        self.nrf_pkt_inspector.setPlainText(
+            "Select any captured frame in the table above to inspect its 32-byte Hex + ASCII dump and decoded fields."
+        )
+
+    def _filter_nrf_packets(self, query: str) -> None:
+        q = query.strip().lower()
+        for r in range(self.nrf_pkt_table.rowCount()):
+            row_txt = " ".join(
+                (self.nrf_pkt_table.item(r, c).text() if self.nrf_pkt_table.item(r, c) else "")
+                for c in range(self.nrf_pkt_table.columnCount())
+            ).lower()
+            self.nrf_pkt_table.setRowHidden(r, bool(q and q not in row_txt))
+
+    def _inspect_selected_nrf_packet(self) -> None:
+        rows = self.nrf_pkt_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        r = rows[0].row()
+        pkt_id = self.nrf_pkt_table.item(r, 0).text()
+        ts = self.nrf_pkt_table.item(r, 1).text()
+        ch_freq = self.nrf_pkt_table.item(r, 2).text()
+        rate = self.nrf_pkt_table.item(r, 3).text()
+        proto = self.nrf_pkt_table.item(r, 4).text()
+        summary = self.nrf_pkt_table.item(r, 5).text()
+        hex_str = self.nrf_pkt_table.item(r, 6).text()
+
+        try:
+            raw = bytes.fromhex(hex_str)
+        except ValueError:
+            raw = b""
+
+        lines = [
+            f"Frame #{pkt_id}  |  Time: {ts}  |  {ch_freq} MHz  |  Rate: {rate}  |  Protocol: {proto}",
+            f"Summary: {summary}",
+            "-" * 78,
+        ]
+        for off in range(0, len(raw), 16):
+            chunk = raw[off:off + 16]
+            hex_part = " ".join(f"{b:02X}" for b in chunk)
+            ascii_part = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
+            lines.append(f"{off:04X}:  {hex_part:<47}  |{ascii_part}|")
+        self.nrf_pkt_inspector.setPlainText("\n".join(lines))
+
+    def _export_nrf_packets_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export NRF24 Packets", "nrf24_packets.csv", "CSV Files (*.csv)")
+        if path:
+            try:
+                self._export_table_csv(self.nrf_pkt_table, path)
+                self.status_bar.showMessage(f"Exported {self.nrf_pkt_table.rowCount()} NRF24 packets to {path}")
+            except OSError as exc:
+                QMessageBox.critical(self, "Export Error", f"Failed to export CSV: {exc}")
+
+    def _export_nrf_packets_pcap(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export NRF24 PCAP (Wireshark)", "nrf24_capture.pcap", "PCAP Files (*.pcap)")
+        if path:
+            try:
+                pkts = []
+                for r in range(self.nrf_pkt_table.rowCount()):
+                    ch_txt = self.nrf_pkt_table.item(r, 2).text() if self.nrf_pkt_table.item(r, 2) else "CH 0"
+                    ch_num = int(ch_txt.split()[1]) if len(ch_txt.split()) > 1 and ch_txt.split()[1].isdigit() else 0
+                    hex_str = self.nrf_pkt_table.item(r, 6).text() if self.nrf_pkt_table.item(r, 6) else ""
+                    pkts.append({"channel": ch_num, "pipe": 0, "hex": hex_str})
+                cnt = write_nrf24_pcap(path, pkts)
+                self.status_bar.showMessage(f"Exported {cnt} NRF24 frames to PCAP: {path}")
+            except OSError as exc:
+                QMessageBox.critical(self, "Export Error", f"Failed to export PCAP: {exc}")
+
+    def _lock_selected_foxhunt_ap(self) -> None:
+        rows = self.wifi_table.selectionModel().selectedRows()
+        if rows:
+            bssid = self.wifi_table.item(rows[0].row(), 0).text()
+            self.foxhunt_input.setText(bssid)
+            self.foxhunt_target = bssid.upper()
+            self.status_bar.showMessage(f"Foxhunt locked onto {self.foxhunt_target}")
+
+    def _update_foxhunt_rssi(self, mac: str, rssi: int, label: str = "") -> None:
+        target = self.foxhunt_input.text().strip().upper() if getattr(self, "foxhunt_input", None) else ""
+        if not target or mac.upper() != target:
+            return
+        pct = max(0, min(100, int((rssi + 95) * 100 / 70)))
+        self.foxhunt_bar.setValue(pct)
+        self.foxhunt_bar.setFormat(f"{label or mac}: {rssi} dBm ({pct}%)")
+
+    def _check_watchlist_mac(self, mac: str, context: str) -> None:
+        watch = self.alert_mac_input.text().strip().upper() if getattr(self, "alert_mac_input", None) else ""
+        if watch and mac.upper() == watch:
+            self._append_timeline("WATCHLIST_HIT", "HIGH", f"Target {mac} detected: {context}")
+            self.status_bar.showMessage(f"WATCHLIST ALERT: {mac} ({context})")
+
+    def _replay_db_temp(self) -> None:
+        rows = self.db.get_temp_samples(limit=120)
+        if not rows:
+            self.status_bar.showMessage("No saved temperature samples in SQLite DB to replay.")
+            return
+        self.temp_points.clear()
+        for r in reversed(rows):
+            self.temp_points.append(float(r["temp_c"]))
+        self._redraw_temp_chart()
+        self._switch_page(3)
+        self.status_bar.showMessage(f"Replayed {len(self.temp_points)} temperature samples from DB.")
+
+    def _replay_db_spectrum(self) -> None:
+        cur = self.db._conn.execute(
+            "SELECT channel, activity_pct FROM nrf24_sweeps ORDER BY id DESC LIMIT 126"
+        )
+        rows = cur.fetchall()
+        if not rows:
+            self.status_bar.showMessage("No saved NRF24 sweep bins in SQLite DB to replay.")
+            return
+        self.sweep_bins.clear()
+        for r in rows:
+            self.sweep_bins[int(r["channel"])] = int(r["activity_pct"])
+        row = [self.sweep_bins.get(c, 0) for c in range(126)]
+        self.nrf_waterfall_history.append(row)
+        self._redraw_nrf_chart()
+        self._redraw_nrf_waterfall()
+        self._switch_page(9)
+        self.status_bar.showMessage(f"Replayed {len(rows)} NRF24 spectrum bins from DB.")
 
     def _load_persisted_snapshot(self) -> None:
         for ev in self.db.get_events(limit=50):
@@ -1641,6 +2363,7 @@ class GhostCommandCenterWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.temp_poll_timer.stop()
+        self.nrf_live_timer.stop()
         self._profile_refresh_timer.stop()
         self.serial.disconnect()
         self.db.close()

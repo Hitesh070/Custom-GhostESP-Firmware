@@ -59,11 +59,44 @@ void nrf24_lab_dump_registers(void);
 void nrf24_lab_run_channel_sweep(uint32_t samples_per_channel);
 
 /**
+ * @brief Perform a high-speed 126-channel sweep emitting a single compact [NRF24_SWEEP] telemetry line.
+ *
+ * @param samples_per_channel Number of dwell samples per channel (1..200).
+ */
+void nrf24_lab_run_fast_sweep(uint32_t samples_per_channel);
+
+/**
  * @brief Run a controlled RF link benchmark between authorized devices.
  *
  * @param packets_to_send Number of benchmark frames to evaluate.
  */
 void nrf24_lab_run_benchmark(uint32_t packets_to_send);
+
+/**
+ * @brief Start non-blocking pseudo-promiscuous 2.4 GHz packet capture on a channel.
+ *
+ * @param channel NRF24 channel (0..125, corresponding to 2400 + ch MHz).
+ * @param rate_kbps Data rate in kbps (250, 1000, or 2000).
+ */
+void nrf24_lab_start_sniff(uint8_t channel, uint32_t rate_kbps);
+
+/**
+ * @brief Start channel-hopping promiscuous capture.
+ *
+ * @param hop_mode 1 = BLE advertising channels (2, 26, 80), 2 = All 126 channels (0..125).
+ * @param rate_kbps Data rate in kbps (250, 1000, or 2000).
+ */
+void nrf24_lab_start_sniff_hop(uint8_t hop_mode, uint32_t rate_kbps);
+
+/**
+ * @brief Stop active NRF24 packet capture task if running.
+ */
+void nrf24_lab_stop_sniff(void);
+
+/**
+ * @brief Show or hide the on-screen ST7789 LVGL mini 2.4 GHz spectrum overlay.
+ */
+void nrf24_lab_set_screen_overlay(bool enable);
 
 #ifdef __cplusplus
 }
