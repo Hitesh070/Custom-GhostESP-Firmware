@@ -1,798 +1,378 @@
-<img width="800" alt="ghostesp_logo_white_transparent_2x_shine" src="https://github.com/user-attachments/assets/36005ffd-9cfc-433e-a306-1606feb18107" />
+<p align="center">
+  <img width="720" alt="GhostESP Logo" src="https://github.com/user-attachments/assets/36005ffd-9cfc-433e-a306-1606feb18107" />
+</p>
 
-> **The ESP-IDF-native wireless security platform for ESP32.**
-> Deep Wi-Fi and BLE assessment, research-grade capture and export, and a real app ecosystem. Built directly on Espressif's ESP-IDF rather than through the Arduino core, so new silicon and radio features land first and there is no abstraction layer between GhostESP and the hardware.
+<h1 align="center">Custom GhostESP Firmware — God Mode V4/V5 & PySide6 Command Center</h1>
 
-[![Version](https://img.shields.io/badge/version-2.2-7c5cff?style=flat-square)](https://github.com/GhostESP-Revival/GhostESP)
-[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
-[![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v6.1-orange?style=flat-square)](https://docs.espressif.com/projects/esp-idf/)
-[![Discord](https://img.shields.io/discord/5cyNmUMgwh?style=flat-square&label=Discord&color=5865F2)](https://discord.gg/5cyNmUMgwh)
-[![Boards](https://img.shields.io/badge/board%20targets-62-2ea043?style=flat-square)](#supported-boards)
+<p align="center">
+  <b>ESP-IDF-Native Wireless Security Research Platform for 7Semi ESP32-S3-WROOM-1-N16R8</b><br>
+  <i>Hardened ESP-IDF v6.1.1 firmware featuring multi-vector Rogue AP &amp; Deauth detection, a 3-view NRF24L01+ RF Lab, ST7789 240×320 + XPT2046 touch UI, native RGB565 Screen Mirror, on-chip thermal telemetry, and a PySide6 + NumPy DSP Desktop Command Center.</i>
+</p>
 
-> **⚠️ Only flash GhostESP with the [official flasher](https://ghostesp.net/flasher) or bins from our [GitHub releases](https://github.com/GhostESP-Revival/GhostESP/releases).** We can't verify integrity or provide support for third-party flashers and mirrors.
-> 
-**⭐️ Enjoying GhostESP? Please give the repo a star. It helps a lot.**
+<p align="center">
+  <img src="https://img.shields.io/badge/Target-ESP32--S3_N16R8-E7352C?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32-S3 N16R8" />
+  <img src="https://img.shields.io/badge/Framework-ESP--IDF_v6.1.1-orange?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP-IDF v6.1.1" />
+  <img src="https://img.shields.io/badge/Desktop-PySide6_%7C_NumPy_DSP-41CD52?style=for-the-badge&logo=qt&logoColor=white" alt="PySide6 Desktop" />
+  <img src="https://img.shields.io/badge/RF_Lab-NRF24L01%2B_%7C_WiFi_%7C_BLE-009688?style=for-the-badge" alt="RF Lab" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg?style=for-the-badge" alt="License GPL-3.0" />
+  </a>
+</p>
 
----
-
-## What's New
-
-**v3.0 (God Mode V3):** Master Wireless Security Research & Ecosystem Release for the 7Semi ESP32-S3-WROOM-1-N16R8.
-
-- **Multi-Vector Rogue AP & Evil Twin Detection:** Real-time correlation of duplicate SSIDs across varying BSSIDs, OUI vendor validation, authentication downgrade detection, and RSSI delta warnings (`roguedetect`).
-- **Passive Deauthentication & Disassociation Monitor:** Sliding-window frame rate monitor tracking 802.11 deauth bursts (>= 5 fps) with MAC attribution and IEEE 802.11 reason code decoding (`deauthmon`).
-- **NRF24 RF Lab & Spectrum Sweep:** Full 24-register bitfield inspector, 126-channel RPD carrier energy sweep (2.400–2.525 GHz), and 100-packet link benchmark (`nrf24lab`).
-- **Configuration Profile Engine:** 8 operational profiles (`Combined`, `WiFi-Research`, `BLE-Research`, `NRF24-Lab`, `IR-Lab`, `USB-Lab`, `Diagnostics`, `Custom`) with dynamic radio and peripheral power isolation (`profile`).
-- **Automated Firmware Self-Test Suite:** End-to-end hardware validation for internal SRAM, Octal PSRAM, I2C0, SPI2 NRF24, SPI3 Display, UART1, Native USB CDC, and WS2812B NeoPixel (`selftest`).
-- **Cyberpunk UI & Easter Eggs:** Matrix digital rain (`ghost matrix`), ASCII Ghost Radar (`ghost radar`), interactive Ghost Companion mascot (`ghost companion`), and milestone achievements (`ghost`).
-- **Laptop Command Center (`desktop/`):** Dedicated Python/Tkinter cyberpunk GUI workstation with threaded serial transceiver, SQLite threat logging, and host-side SDR abstraction layer for RTL-SDR and HackRF.
-- **Hardware Architecture Authority:** Canonical pin registry with locked Octal PSRAM (GPIO 33–38) and Native USB (GPIO 19–20), plus isolated dual-SPI buses (`SPI2_HOST` NRF24, `SPI3_HOST` ST7735S Display).
+> [!WARNING]
+> **Ethical & Legal Research Disclaimer:** GhostESP is intended solely for educational use, hardware diagnostics, and authorized wireless security research. Unauthorized interception, deauthentication, or RF interference is illegal. Always obtain explicit permission before testing any network or wireless infrastructure.
 
 ---
 
-**v2.2:** LoRa goes dual-stack, captures get richer, and detection widens.
-
-- **LoRa:** Meshtastic and MeshCore on SX1262, switchable at runtime, with the official apps over BLE. Ships on Heltec V3, T-Deck, CrowPanel Advance 2.4/2.8/4.3", and CrowPanel Advanced P4 7/9/10.1".
-- **Captures:** per-frame signal, channel and rate in Wireshark; 802.1Q/QinQ VLAN tags; control frames (RTS/CTS/ACK) in EAPOL and Wireshark captures.
-- **Detection:** a wider BLE device-detect list (Tile, SmartTag, Chipolo, AirPods, Apple Watch, FindMy, Fast Pair, hearing aids and more), plus `bledetect`, `mdnssniff`, and `dualwd` BLE + Wi-Fi wardriving.
-- **Apps:** Game Boy / Game Boy Color emulator, gallery folders (Tools, System, Games, Communication, Media, Sensors), and a richer plugin UI API.
-- **Quality of life:** status-bar clock with analog and seven-segment faces, Country selector, Row Height setting, runtime IR TX/RX pin config, custom channel hopping, USB SD passthrough (S3), and T-Deck audio.
-
-Earlier: v2.1 (Revival) added on-device OTA with rollback protection, the ST25R3916 NFC backend, the Cloud Store, and GhostScript (sandboxed Lua). v2.0 rebuilt the UI and introduced the native app ecosystem.
-
-<img width="320" height="170" alt="app-gallery2" src="https://github.com/user-attachments/assets/f7bb96ed-db0c-4777-a721-ded2d397b167" /> <img width="320" height="170" alt="airspace-monitor" src="https://github.com/user-attachments/assets/e049dfc8-3888-42ec-9fd1-6be62fcec114" />
-
-Full history in [`CHANGELOG.md`](CHANGELOG.md).
-
----
-
-## Get Started
-
-| **Flash your device** | **Community and support** | **Learn more** |
-| --- | --- | --- |
-| [ghostesp.net/flasher](https://ghostesp.net/flasher) | [Discord](https://discord.gg/5cyNmUMgwh) | [Documentation](https://docs.ghostesp.net) · [Website](https://ghostesp.net) |
-
----
-
-## Why GhostESP
-
-GhostESP is a platform, not a bag of tools. Five things set it apart:
-
-- **Built on ESP-IDF, not Arduino.** Unlike Marauder and Bruce, GhostESP works against Espressif's SDK directly. It gets new chips and radio features first (802.15.4, Zigbee, 5 GHz on the C5) and lower-level control of the radios, memory, and partitions. Arduino-based firmware can reach the same APIs, just not as directly.
-- **Live capture and on-device analysis.** Stream traffic into Wireshark in real time over USB, and browse, inspect, and convert captures (PCAP, hc22000, WiGLE, 802.15.4) on the device itself.
-- **GhostLink.** Pair two ESP32s so one runs the other's radio, keyboard, and display, with BLE bridging to the Android app, split-channel wardriving, and peer OTA.
-- **Native apps.** SD apps with their own permissions and storage, built with `gbt` and a plugin SDK, installed from the Cloud Store, plus a Lua runtime for scripts. Examples: Device Inspector, ESP32Finder, a Doom port, a QR generator.
-- **One command set, many front ends.** Drive GhostESP from the on-device UI, serial CLI, WebUI, Flipper Zero app, Android app, or a GhostLink-connected device, all against the same commands.
+## Table of Contents
+- [1. Project Title & Overview](#1-project-title--overview)
+- [2. Overview](#2-overview)
+  - [Problem Statement](#problem-statement)
+  - [Proposed Solution](#proposed-solution)
+  - [Project Objectives](#project-objectives)
+  - [Intended Applications & Use Cases](#intended-applications--use-cases)
+- [3. Key Features](#3-key-features)
+- [4. System Architecture](#4-system-architecture)
+- [5. Technology Stack](#5-technology-stack)
+- [6. Repository Structure](#6-repository-structure)
+- [7. Hardware Requirements](#7-hardware-requirements)
+- [8. Software Requirements](#8-software-requirements)
+- [9. Installation and Setup](#9-installation-and-setup)
+- [10. Usage Instructions](#10-usage-instructions)
+- [11. System Workflow](#11-system-workflow)
+- [12. API Documentation (Serial CLI & Telemetry Protocol)](#12-api-documentation-serial-cli--telemetry-protocol)
+- [13. Results and Demonstration](#13-results-and-demonstration)
+- [14. Configuration](#14-configuration)
+- [15. Troubleshooting](#15-troubleshooting)
+- [16. Future Improvements](#16-future-improvements)
+- [17. Contributing](#17-contributing)
+- [18. License](#18-license)
+- [19. Acknowledgements and References](#19-acknowledgements-and-references)
+- [20. Author / Project Maintainer](#20-author--project-maintainer)
 
 ---
 
-## Features
+## 1. Project Title & Overview
 
-<details>
-<summary><strong>WiFi Features</strong></summary>
-
-- Evil Portal (with custom HTML from buffer via serial)
-- Reconnect Test (deauthentication/disassociation frames)
-- Channel switch test
-- GTK abuse / client isolation testing
-- EAPOL logoff test
-- Karma (with custom SSID lists and custom portal chaining)
-- Beacon spam (single/list/random/Rickroll)
-- AP scan / STA scan / scanall
-- Multi-select APs and stations
-- Probe request listening (with auto-spawned Evil Twin)
-- Handshake + PMKID capture
-- WiFi capture to SD (PCAP) with on-device PCAP browser + hc22000 export
-- USB dongle mode for Wireshark (extcap stream)
-- Per-frame signal, channel and rate in captures, plus 802.1Q/QinQ VLAN tag and control-frame (RTS/CTS/ACK) support
-- DHCP starvation
-- ARP / port / SSH / local IP scanners
-- mDNS discovery / NetBIOS scan / HTTP banner scan / SNMP probe (with per-host and per-subnet variants)
-- Passive local-name sniffer (`mdnssniff`: mDNS/LLMNR/SSDP/NetBIOS) per ARP-discovered host
-- WiFi OUI vendor lookup
-- WPA3/SAE tests (flood + compliance checker)
-- Wardriving exports (WiFi/BLE/GPS) + sweep CSV (WiFi/BLE/GPS/802.15.4)
-- Split-channel wardriving helper via GhostLink
-- Dual-band `dualwd` BLE + Wi-Fi coexistence wardriving (PSRAM boards)
-- RSSI tracking (AP/station) with live RSSI meter view
-- Drone detection / spoofing
-- PineAP detection
-- Flock / surveillance detector
-- WPS detection
-- Pwnagotchi-style automated capture mode (Capture PWN)
-- Channel congestion analysis
-- Custom channel-hopping plans for attacks, AP/station scans, Airspace Monitor and packet hopping
-- WiFi Airspace Monitor (real-time packet/threat insights, fast channel hopping, suspect device cards, packets/sec sparkline)
-- DNS Sinkhole (blocklist-based NXDOMAIN blocking with built-in blocklist downloads)
-- Web UI + filesystem + remote command relay
-</details>
-
-<details>
-<summary><strong>BLE Features</strong></summary>
-
-- BLE scan modes (general, AirTag, Flipper, raw)
-- BLE advertisement scan with OUI prefix/vendor filtering + RGB match pulses
-- BLE spam modes (Apple, Microsoft, Samsung, Google, Random) with optional custom advertiser name (`blespam -name`)
-- AirTag scan / spoof / select
-- BLE packet capture
-- BLE stream to Wireshark
-- Flipper finder + RSSI
-- GATT/service scan + per-device enumeration + device tracking (live RSSI meter)
-- BLE wardriving
-- BLE skimmer detection
-- BLE device detect scan (`bledetect`) with list, track and AirTag-spoof actions: Tile, Samsung SmartTag, Chipolo, AirPods (per-model), Apple Watch, generic FindMy clones, Fast Pair / Find Hub, hearing aids, exposure beacons and Chameleon Ultra
-- Drone / OpenDroneID scan / list / track / spoof
-- Aerial (drone) detector with threat classification
-- GhostLink BLE bridge to the Android companion app
-</details>
-
-<details>
-<summary><strong>USB Features</strong></summary>
-
-- USB keyboard host mode (ESP32-S3 builds)
-- USB SD card passthrough (ESP32-S3 boards with an SD slot)
-- Remote keyboard control over GhostLink
-- BadUSB script runner
-- BadUSB identity options (VID/PID/manufacturer/product/layout/randomize)
-- BadUSB trackpad (touchpad-style cursor control)
-- BadUSB mouse jiggler
-- BadUSB `type_char` CLI for typing individual ASCII characters
-- USB HID keyboard output mode (forward on-device keystrokes over USB)
-- Dedicated WebUI BadUSB page
-</details>
-
-<details>
-<summary><strong>IR Features</strong></summary>
-
-- IR TX/RX on supported boards
-- IR learn mode
-- Runtime IR TX/RX pin configuration (CLI or Settings)
-- IR easy learn mode
-- Flipper `.ir` file support
-- Universal library transmit
-- IR CLI tools
-- IR dazzler (38 kHz high duty)
-</details>
-
-<details>
-<summary><strong>NFC Features</strong></summary>
-
-- PN532 NTAG/MIFARE Classic support
-- ST25R3916 NFC backend (EMV payment-card reads, DESFire application and file trees, PicoPass and iCLASS)
-- Flipper `.nfc` import/export
-- MIFARE Classic dictionary attack (default + user dictionary + session key reuse / sector sweep)
-- Full embedded MIFARE Classic dictionary
-- MIFARE Classic hardnested recovery
-- Flipper NFC parser set (transit, parking, access, amusement, loyalty): BIP, Clipper, CharlieCard, Troika, Plantain, Zolotaya Korona, WashCity, Social Moscow, Saflok, Gallagher, Disney Infinity, Skylanders, Aime, Hi, HWorld, Two Cities, Umarsh, Microel, MIZIP, MetroMoney, Kazan, SmartRider, and more
-- MIFARE Desfire detection
-- Chameleon Ultra support (CLI + UI + BLE control)
-- Chameleon Ultra HF/LF RFID scan + reader controls
-</details>
-
-<details>
-<summary><strong>SubGHz Features</strong></summary>
-
-- Signal scanning across 64 channels
-- Frequency analyzer with waterfall display
-- Signal capture and decoding
-- 20+ protocol decoders based on Flipper Unleashed/xMasterX
-- Signal transmission and replay
-- Saved signals as `.sub` files
-- Flipper SubGhz Key File format compatibility
-- CC1101 hardware support
-- Frequency bands: 315, 390, 433.92, 868.35, 915 MHz
-- Full CLI support
-- SubGHz remote radio support via GhostLink
-</details>
-
-<details>
-<summary><strong>Audio Features</strong></summary>
-
-- I2S DAC audio player (MP3 playback with headphone detection and volume control)
-- Audio receiver (TLV320DAC I2S)
-- T-Deck onboard MAX98357A speaker amp support
-- Music visualizer (RGB LED audio visualization)
-- Microphone spectrum / MIC visualizer (microphone-driven RGB LED effects with multiple modes, color modes, sensitivity, smoothing, and contrast)
-</details>
-
-<details>
-<summary><strong>Display & Sensor Features</strong></summary>
-
-- Full LVGL graphical UI with carousel, grid, and list layouts
-- Custom asset packs loaded from SD (icons, colors, backgrounds, themes)
-- 21 color themes
-- On-screen splash/boot animation with progress bar
-- Toast notification system
-- Persistent status bar with level badge
-- Touch drag scroll + tap-to-wake
-- Configurable screen timeout, brightness, and orientation
-- Country selector (Settings > Wi-Fi), Row Height setting for menus, and T-Embed rotary detent mode
-- Idle animations (Game of Life, Ghost, Starfield, HUD, Matrix, Flying Ghosts, Spiral, Falling Leaves, Bouncing Text)
-- On-screen Clock
-- Status-bar clock (toggleable) with analog and seven-segment clock faces
-- Compass screen (magnetometer)
-- Accelerometer screen (G-force, tilt, orientation, shake, speed)
-- ENV-III sensor screen (temperature, humidity, pressure, dew point, altitude)
-- PIN Lock screen with auto-lock (overlay mode keeps captures running while locked)
-- Trackpad / cursor control
-- Setup wizard with Home WiFi configuration
-- Accessibility settings (font size, high contrast, reduced motion, input repeat speed, epilepsy-safe mode)
-- Terminal font size control
-- Rave mode (display builds)
-- DRV2605 haptic feedback (S3TWatch)
-</details>
-
-<details>
-<summary><strong>Apps & Extensibility</strong></summary>
-
-- Apps Gallery (central launcher for native SD apps, with folders for Tools, System, Games, Communication, Media, and Sensors)
-- Native SD app system (load, list, inspect, launch, stop, reset apps with permissions and scoped storage)
-- Ghost Build Tool (`gbt`) for scaffolding, building, and packaging apps and firmware
-- Plugin/app SDK and example apps (Device Inspector, ESP32Finder)
-- Plugin UI API additions: embeddable options list, widget rects, design metrics, page stack, raw touch state, batched UI calls, `forward_back` manifest option and `GHOSTESP_API_HAS()` feature gating
-- Cloud Store (browse and install apps, scripts, and asset packs on-device)
-- GhostScript (sandboxed Lua 5.4 scripting runtime for scripts from the SD card)
-- Ghostchi virtual pet companion (50-level XP system, 27 XP sources, passive/aggressive modes, companion lockscreen, global mood, level-up toasts, status-bar badge)
-- SD Browser (file/folder browsing, rename, delete, copy/move, text file preview)
-- Game Boy / Game Boy Color emulator app with save states and battery saves
-- On-device PCAP browser with hc22000 export
-- On-device Info screen (device, runtime, build, credits)
-- Reusable confirmation popups for dangerous UI actions
-</details>
-
-<details>
-<summary><strong>Additional Features</strong></summary>
-
-- GhostLink (dual-device command and display interface) with remote radio support and keyboard relay
-- `glbench` GhostLink throughput benchmark and link statistics
-- Setup wizard (display builds)
-- Wired + web screen mirroring
-- Ethernet mode (W5500) + full toolset: fingerprint scan, port scan, ping sweep, ARP scan, ARP poisoning, MITM, HTTP, DNS, NTP, trace route, MAC tools, statistics
-- TLS SNI / HTTP / FTP credential capture over Ethernet
-- DIAL / Chromecast V2 support
-- GPS integration (`gpsinfo`) with WiGLE manual upload, runtime baud config, and `wdstream` companion streaming
-- Network printer output (`powerprinter`, PJL)
-- RGB LED modes (Normal, Rainbow, Stealth, Knight Rider, MIC Visualizer, custom colors) with neopixel brightness control
-- Timezone configuration (`timezone`) + NTP time set
-- Camera motion detection with SD card snapshot capture and Discord webhook alerts (XIAO S3 Sense)
-- Live MJPEG camera stream (`/camera`)
-- NRF24 spectrum analyzer with passive 2.4 GHz jamming detection
-- Zigbee / 802.15.4 packet capture + sweep CSV (ESP32-C5/C6)
-- 802.15.4 / Zigbee channel capture
-- Battery monitoring / fuel gauge support
-- Sensor / RTC hardware support (PCF8563)
-- M5 Cardputer / Cardputer ADV keyboard support
-- Android companion app
-- On-device CH422G / ST7262 / AXS15231B / APX2102 display driver support
-- CrowPanel 1.28-inch rotary display with USB audio volume/mute control
-- Light-sleep idle + frequency scaling + Wi-Fi power saving
-- Reduced-motion animations
-- SD config backup / restore
-- On-device OTA and SD firmware update with verification and rollback protection
-</details>
-
-<details>
-<summary><strong>LoRa Features</strong></summary>
-
-- Meshtastic-compatible LoRa (SX1262 / SX1276 / LLCC68) with stock air framing
-- MeshCore companion stack on the same radio, switchable at runtime
-- Official Meshtastic and MeshCore apps over BLE (PhoneAPI)
-- On-screen LoRa view: node list, map, chat and packet log
-- `lora` and `meshcore` CLI commands
-- 24 region / band-plan presets plus a custom channel, with per-board TX power caps
-- Encrypted LoRa chat and Ed25519 PKI direct messages
-- Position, node info, routing and traceroute packets
-- MeshCore adverts, group and direct text, contacts and channels
-- Boot auto-start of the remembered protocol
-- Enabled on Heltec V3, Elecrow CrowPanel Advance 2.4 / 2.8 / 4.3-inch, Elecrow CrowPanel Advanced P4 7/9/10.1-inch, and the LilyGo T-Deck
-</details>
+**Custom GhostESP Firmware** is a customized, hardware-hardened fork of [GhostESP-Revival/GhostESP](https://github.com/GhostESP-Revival/GhostESP) (branch `v4`) engineered specifically around the **7Semi ESP32-S3-WROOM-1-N16R8** (16 MB Flash, 8 MB Octal PSRAM) and paired with the **GhostESP Command Center V5** (`desktop/`), a 17-view PySide6 + Matplotlib + NumPy DSP engineering workstation. Built directly on Espressif's **ESP-IDF v6.1.1** without Arduino abstractions, it provides deterministic dual-SPI bus isolation, live RGB565 screen mirroring, multi-vector wireless threat detection, and a 2.4 GHz NRF24L01+ spectrum & packet-hopping laboratory.
 
 ---
 
-## Supported ESP32 Variants
+## 2. Overview
 
-- ESP32-Wroom · ESP32-S2 · ESP32-C3 · ESP32-S3 · ESP32-C5 · ESP32-C6 · ESP32-P4
+### Problem Statement
+Generic multi-board ESP32 security firmwares often suffer from three engineering limitations on custom ESP32-S3 hardware:
+1. **Pin & Bus Collisions**: Unverified GPIO assignments conflict with Octal PSRAM (`GPIO 33–38`), Octal/Quad Flash (`GPIO 27–32`), or Native USB-OTG (`GPIO 19–20`), causing brownouts or boot loops.
+2. **Raw Console Overload**: Serial CLI outputs contain ANSI color codes and unstructured text that are difficult to correlate across Wi-Fi, BLE, and 2.4 GHz ISM bands in real time.
+3. **Lack of Host-Side DSP & Persistence**: On-device MCUs cannot easily perform temporal IIR averaging, Hanning spectral smoothing, waterfall matrix rendering, or long-term SQLite session auditing.
 
-> **Note:** Feature availability varies by chip. S2 lacks Bluetooth hardware. C5 has 5 GHz and 802.15.4 or Zigbee support. P4 uses an external ESP32-C6 for Wi-Fi and Bluetooth via ESP-Hosted.
+### Proposed Solution
+This repository resolves those gaps through tightly coupled firmware and desktop engineering:
+- **Canonical 7Semi Hardware Authority**: Locks silicon-reserved pins (`GPIO 19–20`, `27–38`), isolates `SPI2_HOST` (NRF24L01+PA+LNA) from `SPI3_HOST` (ST7789 240×320 + XPT2046 resistive touch), and enforces 8 dynamic power/radio profiles (`profile`).
+- **God Mode V3/V4 Firmware Modules (`main/modules/`)**: Adds native C implementations for `rogue_detector.c`, `deauth_monitor.c`, `nrf24_lab.c`, `profile_manager.c`, `self_test.c`, `temp_monitor.c`, and `ghost_eastereggs.c`.
+- **GhostESP Command Center V5 (`desktop/`)**: A PySide6 desktop suite featuring an ANSI-safe stateful parser (`parsers.py`), thread-safe `GhostSerialTransceiver`, 7-table SQLite WAL database (`ghost_telemetry.db`), NumPy DSP engine (`dsp.py`), OUI vendor lookup (`oui.py`), Foxhunt RSSI tracker, and live 16-bit RGB565 Screen Mirror with D-pad control.
 
----
+### Project Objectives
+- Maintain 100% upstream GhostESP-Revival wireless capabilities (Wi-Fi, BLE, BadUSB, IR, NFC, SubGHz, LoRa, GhostLink, GhostScript) while adding deterministic 7Semi ESP32-S3 stability.
+- Provide real-time 2.400–2.525 GHz RF analytics via a 3-view NRF24 suite (126-channel RPD sweep, waterfall, and hop sniffer with PCAP export).
+- Deliver a fully tested desktop companion (`pytest` suite in `desktop/tests/`) packaged for Windows via PyInstaller (`GhostESP_Command_Center.spec`).
 
-## Supported Boards
-
-62 board targets build in CI ([`.github/workflows/compile_all.yml`](.github/workflows/compile_all.yml)) from 61 configs in [`configs/`](configs/). Awok V5 shares the generic ESP32-S2 config.
-
-<details>
-<summary><strong>Board feature matrix (click to expand)</strong></summary>
-
-| Board | Bluetooth | NFC (PN532) | NFC (Chameleon) | IR TX | IR RX | GPS Default | Keyboard | Display | SD | OTA | Native SD Apps | LoRa |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ESP32-Wroom DevKitC | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| ESP32-S2 DevKitC | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| ESP32-S3 DevKitC | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| ESP32-C3 DevKitC | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| ESP32-C5 DevKitC | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| ESP32-C6 DevKitC | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| Awok V5 | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| GhostBoard | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| Marauder v4 | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | Full | ✓ | ✓ | ✗ | ✗ |
-| Marauder v6 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✗ | ✗ | ✗ | ✗ |
-| AWOK Mini | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | Full | ✗ | ✗ | ✓ | ✗ |
-| Cardputer | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | ✓ | Full | ✓ | ✓ | ✗ | ✗ |
-| Heltec V3 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Status | ✓ | ✗ | ✗ | ✓ |
-| CYD2 USB | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✗ | ✗ | ✗ |
-| CYD2 Micro USB | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✗ | ✗ | ✗ |
-| CYD2 Dual USB | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✗ | ✗ | ✗ |
-| CYD2 USB 2.4" | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✗ | ✗ | ✗ |
-| CYD2 USB 2.4" (C variant) | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✗ | ✗ | ✗ |
-| CYD 2432S028R | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✗ | ✗ | ✗ |
-| Waveshare 7" Touch | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| Crowtech 7" | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✗ | ✓ | ✗ |
-| CrowPanel Advance 7" (S3, TFCard mode) | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| CrowPanel 4.2" E-paper (400×300) | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | E-paper | ✓ | ✗ | ✓ | ✗ |
-| CrowPanel 5.79" E-paper (792×272) | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | E-paper | ✓ | ✗ | ✓ | ✗ |
-| CrowPanel Advance 2.4" (S3, 320×240) | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✓ |
-| CrowPanel Advance 2.8" (S3, 320×240) | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✓ |
-| CrowPanel Advance 3.5" (S3, 480×320) | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| CrowPanel Advance 4.3" (S3, 800×480) | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✓ |
-| CrowPanel Advance 5" (S3, 800×480) | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| CrowPanel 1.28" Rotary (S3, 240×240) | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| CrowPanel Advanced P4 7/9/10.1" (v1.2+) | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✓ |
-| CrowPanel Advanced P4 7/9/10.1" (v1.1) | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✓ |
-| CrowPanel Advanced P4 5" RGB | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| Sunton 7" | ✓ | ✗ | ✓* | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| JC3248W535EN | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| Flipper JCMK GPS | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| T-Deck | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✓ | Full | ✓ | ✗ | ✓ | ✓ |
-| T-Embed CC1101 | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| GhostLink P1 Core | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| GhostLink P1 Peer | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| T-Dongle-S3 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✗ | ✗ |
-| T-Dongle-C5 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| S3TWatch | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ | Full | has 4MB vfs partition | ✓ | ✗ | ✗ |
-| T-Display S3 Touch | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | Full | ✓ | ✗ | ✗ | ✗ |
-| JCMK Devboard Pro | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| Minion | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| Lolin S3 Pro | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✓ | ✗ |
-| Cardputer ADV | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | ✓ | Full | ✓ | ✓ | ✗ | ✗ |
-| Poltergeist | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | Status | ✓ | ✗ | ✗ | ✗ |
-| Banshee (C5 display MCU) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | Full + Status | ✓ | ✗ | ✓ | ✗ |
-| Banshee (S3 main) | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | - | ✗ | ✓ | ✗ | ✗ |
-| Febris Pro | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | - | ✗ | ✗ | ✗ | ✗ |
-| ACE C5 | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| NM-CYD-C5 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| ACE S3 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| Seeed XIAO ESP32-S3 Sense | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✓ | ✗ | ✗ |
-| Seeed XIAO ESP32-S3 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✓ | ✗ | ✗ |
-| Seeed XIAO ESP32-C5 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | - | ✓ | ✗ | ✗ | ✗ |
-| Marauder v8 | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | Full | ✓ | ✗ | ✓ | ✗ |
-| Pancake C5 | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | Full | ✓ | ✗ | ✓ | ✗ |
-| M5Stack CoreS3-SE | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | Full | ✓ | ✓ | ✓ | ✗ |
-| M5Stack AtomS3R | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | ✗ | Full | has 1MB vfs partition | ✗ | ✗ | ✗ |
-
-`*`: the checked-in config for this board predates a Kconfig option (`NFC_CHAMELEON`) that defaults on for BLE-capable boards; no board-specific override is present, so this reflects the Kconfig default rather than an explicit setting in the file. Most unstarred BLE-capable boards set the symbol explicitly, but some generic configs may also rely on the Kconfig default.
-
-**M5Stack Grove ports:** the M5Stack CoreS3-SE and AtomS3R configs expose their HY2.0-4P Grove connectors on I2C port 1 (`PORT.A`: SDA=G2, SCL=G1; the CoreS3-SE also has `PORT.B` G8/G9 and `PORT.C` G17/G18). Plug an ST25R3916 NFC module (I2C, 0x50) and/or an M5Stack ENV III unit (SHT30 0x44 + QMP6988 0x70) into Grove `PORT.A` and open the NFC or ENV III app; both devices share the same bus.
-
-**Display:** `Full` = LVGL graphical UI. `Status` = secondary small status display only (shares the IO-expander I2C bus), no full UI. `-` = headless, no display.
-
-**SD:** most boards use SPI-mode SD. JC3248W535EN and T-Dongle-S3 use SDMMC 1-bit mode instead; the SDMMC bus option exists in Kconfig for other boards.
-
-**NFC (Chameleon):** Chameleon Ultra support rides over BLE, so it's on by default for any BLE-capable board and off where BLE is unavailable (ESP32-S2 boards) or explicitly disabled (Marauder v8, Pancake C5).
-
-**Native SD Apps:** at compile time the feature depends only on `CONFIG_SPIRAM` (`main/Kconfig.projbuild:1410`). At runtime the app gallery checks `MALLOC_CAP_SPIRAM` and renders into the full LVGL screen, so a display is required for the UI to be usable. That leaves it enabled on: AWOK Mini, Waveshare/Crowtech/Sunton 7″, CrowPanel Advance 2.4/2.8/3.5/4.3/5″, CrowPanel Advanced P4 5″/7/9/10.1″ (v1.1/v1.2+), JC3248W535EN, CrowPanel 1.28″ Rotary, T-Deck, T-Embed CC1101, GhostLink P1 Core, T-Dongle-C5, NM-CYD-C5, M5Stack CoreS3-SE, Banshee (C5), and Marauder v8/Pancake C5. Boards with a screen but no PSRAM (Cardputer, Cardputer ADV, the CYD2 family, S3TWatch, T-Dongle-S3, M5Stack AtomS3R, etc.) don't get it.
-
-**Banshee** ships as two configs: the S3 main board (headless) and the C5 module that drives its display and status LED, paired over GhostLink. Self-OTA is disabled on the C5 in v2.2; update it over GhostLink from the S3 or by USB.
-
-</details>
+### Intended Applications & Use Cases
+- Authorized Wi-Fi security auditing (Evil Twin / Rogue AP detection, passive 802.11 deauth burst attribution, PMKID/EAPOL capture).
+- 2.4 GHz ISM band interference analysis, NRF24L01+ register debugging, and channel-utilization optimization.
+- BLE device discovery, distance estimation, and OUI vendor profiling.
+- Embedded ESP32-S3 thermal profiling, hardware self-testing, and LVGL GUI mirroring.
 
 ---
 
-## ESP32 Firmware Comparison
+## 3. Key Features
 
-Marauder is the focused, hardware-first Wi-Fi and BLE toolset that much of this space grew out of, and GhostESP credits it directly (see [Credits](#credits)). GhostESP covers the same Wi-Fi and BLE ground and adds the capture-to-analysis pipeline, multi-device control through GhostLink, and the native app ecosystem described above, on an ESP-IDF base rather than Arduino.
+### Custom God Mode Additions (V3 / V4 / V5)
+- **Multi-Vector Rogue AP & Evil Twin Engine (`roguedetect`)**: Correlates duplicate SSIDs across BSSIDs, checks OUI vendor mismatches, detects security downgrades (WPA3/WPA2 to Open/WEP), flags >25 dBm RSSI jumps, and computes 0–100% threat scores.
+- **Passive 802.11 Deauth Monitor (`deauthmon`)**: Sliding-window frame rate monitor (>= 5 fps burst alerts) with transmitter/victim MAC attribution and IEEE 802.11 reason code decoding.
+- **3-View NRF24 RF Lab & Hop Sniffer (`nrf24lab`)**: Full 24-register bitfield inspector (`CONFIG` through `FEATURE`), 126-channel RPD spectrum sweep (2.400–2.525 GHz), 100-packet link integrity benchmark, and NRF24 PCAP export (`write_nrf24_pcap`).
+- **ST7789 240×320 + XPT2046 Touch & RGB565 Screen Mirror**: Thread-safe LVGL invalidation, native 16-bit RGB565 frame streaming (`screen_mirror.c`), and bidirectional D-pad / touch control from the desktop GUI.
+- **On-Chip Thermal Telemetry (`temp_monitor.c`)**: Real-time ESP32-S3 internal temperature sensor streaming (`[TEMP_JSON]`) with configurable polling intervals and live desktop charting.
+- **Configuration Profile Engine (`profile`) & Self-Test (`selftest`)**: 8 power-isolated operational profiles (`Combined`, `WiFi-Research`, `BLE-Research`, `NRF24-Lab`, `IR-Lab`, `USB-Lab`, `Diagnostics`, `Custom`) plus automated validation of SRAM, Octal PSRAM, I2C0, SPI2, SPI3, UART1, USB CDC, and GPIO 48 WS2812B NeoPixel.
+- **GhostESP Desktop Command Center (`desktop/`)**: 17-view PySide6 GUI with NumPy DSP (`smooth_spectrum` 5-tap Hanning + IIR/EMA, `process_waterfall_matrix`, `recommend_wifi_channel`, `estimate_ble_distance`), Foxhunt view, RGB LED controller, SQLite WAL persistence, and `GhostSDRInterface` host check.
 
-The table below compares GhostESP against other broad-scope firmware. It is based on GhostESP's feature set and the publicly available source for each listed project. It is not a complete feature list for every firmware. HaleHound and nyanBOX are compared against the latest public source available to us. If newer releases are closed source, this table cannot be independently verified against those builds.
-
-<details>
-<summary><strong>View comparison table</strong></summary>
-
-| Feature | GhostESP | Bruce | HaleHound | nyanBOX |
-| --- | --- | --- | --- | --- |
-| Current source available for audit | [x] | [x] | Limited / older public source | Limited / older public source |
-| ESP-IDF-native architecture | [x] |  |  |  |
-| Arduino / PlatformIO architecture |  | [x] | [x] | [x] |
-| Supported board targets | 62 CI targets | 48+ | 4 | 1 |
-| Full LVGL graphical UI | [x] |  |  |  |
-| Web dashboard / REST control | [x] | [x] |  |  |
-| Captive portal web server | [x] | [x] | [x] | [x] |
-| AP / station WiFi scanning | [x] | [x] | [x] | [x] |
-| Reconnect Test | [x] | [x] | [x] | [x] |
-| Beacon spam | [x] | [x] | [x] | [x] |
-| Karma / probe response test | [x] | [x] | [x] |  |
-| Handshake / EAPOL capture | [x] | [x] | [x] |  |
-| On-device PCAP browser / hc22000 export | [x] |  | [x] |  |
-| PMKID capture / export | [x] |  | [x] |  |
-| Live Wireshark USB streaming | [x] |  |  |  |
-| SAE flood / WPA3-specific testing | [x] |  |  |  |
-| WPA3 compliance checker | [x] |  |  |  |
-| EAPOL logoff test | [x] |  |  |  |
-| Channel switch test | [x] |  |  |  |
-| GTK abuse / client isolation testing | [x] |  |  |  |
-| DHCP starvation | [x] | [x] |  |  |
-| ARP / port / SSH scanners | [x] | [x] | [x] |  |
-| mDNS discovery | [x] |  |  |  |
-| NetBIOS scanner | [x] |  |  |  |
-| HTTP banner scanner | [x] |  | [x] |  |
-| SNMP probe | [x] |  |  |  |
-| WiFi OUI vendor lookup | [x] | [x] | [x] |  |
-| PineAP / Evil Twin detection | [x] |  |  | [x] |
-| WPS detection / reporting | [x] | [x] |  |  |
-| Pwnagotchi-style automated capture mode | [x] | [x] |  |  |
-| Pwnagotchi detector / spam |  | [x] |  | [x] |
-| Channel congestion analysis | [x] | [x] |  | [x] |
-| Live WiFi packet monitor / visualizer | [x] |  | [x] | [x] |
-| WiFi Airspace Monitor | [x] |  |  |  |
-| DNS sinkhole / blocklist NXDOMAIN | [x] |  |  |  |
-| GPS WiFi wardriving | [x] | [x] | [x] |  |
-| BLE wardriving | [x] | [x] | [x] |  |
-| WiGLE upload integration | [x] | [x] |  |  |
-| 802.15.4 capture and PCAP export | [x] |  |  |  |
-| GhostLink dual-ESP control | [x] |  |  |  |
-| GhostLink BLE bridge to Android | [x] |  |  |  |
-| Split-channel wardriving helper | [x] |  |  |  |
-| GhostLink remote radio support | [x] |  |  |  |
-| Drone / OpenDroneID detect | [x] |  |  | [x] |
-| Drone / OpenDroneID spoof | [x] |  |  | [x] |
-| BLE scanning | [x] | [x] | [x] | [x] |
-| Raw BLE scanner | [x] | [x] |  | [x] |
-| BLE spam modes | [x] | [x] | [x] | [x] |
-| AirTag scan / spoof | [x] | [x] | [x] | [x] |
-| BLE tracker detection tools | [x] |  | [x] | [x] |
-| Flipper Zero finder | [x] |  |  | [x] |
-| GATT / service enumeration | [x] | [x] | [x] |  |
-| BLE device tracking by RSSI | [x] |  |  |  |
-| BLE stream to Wireshark | [x] |  |  |  |
-| BLE skimmer detection | [x] |  |  | [x] |
-| FastPair / pairing exploit research |  | [x] | [x] | [x] |
-| BLE HID injection / DuckyScript over BLE |  | [x] |  |  |
-| BLE keyboard mode |  | [x] |  |  |
-| BLE GATT honeypot / cloned peripheral |  |  | [x] | [x] |
-| BLE vulnerability profiling |  | [x] |  |  |
-| Flock / surveillance detector | [x] |  | [x] | [x] |
-| PN532 NFC support | [x] | [x] | [x] |  |
-| ST25R3916 NFC support | [x] | [x] |  |  |
-| Chameleon Ultra support | [x] | [x] |  |  |
-| Chameleon Ultra BLE control | [x] | [x] |  |  |
-| Flipper `.nfc` import/export | [x] | [x] |  |  |
-| Flipper NFC parser collection | [x] |  |  |  |
-| MIFARE Classic default-key attack | [x] | [x] | [x] |  |
-| MIFARE Classic embedded dictionary | [x] | [x] | [x] |  |
-| MIFARE Classic user dictionary file | [x] | [x] |  |  |
-| MIFARE Classic session key reuse / sector sweep | [x] |  |  |  |
-| MIFARE Classic hardnested recovery | [x] |  |  |  |
-| PicoPass / iCLASS reading | [x] |  |  |  |
-| MIFARE DESFire application / file tree reads | [x] |  |  |  |
-| EMV / payment card reader | [x] | [x] |  |  |
-| BadUSB / DuckyScript | [x] | [x] |  |  |
-| USB keyboard host mode | [x] |  |  |  |
-| USB HID keyboard output mode | [x] | [x] |  |  |
-| Remote keyboard over dual-device link | [x] |  |  |  |
-| BadUSB VID/PID identity options | [x] |  |  |  |
-| BadUSB mouse jiggler / trackpad | [x] |  |  |  |
-| IR learn / capture / replay | [x] | [x] |  |  |
-| Flipper `.ir` file support | [x] | [x] |  |  |
-| Universal IR library transmit | [x] | [x] |  |  |
-| CC1101 SubGHz scan / replay | [x] | [x] | [x] |  |
-| CC1101 waterfall spectrum analyzer | [x] | [x] | [x] |  |
-| Flipper `.sub` read/write support | [x] | [x] | [x] |  |
-| SubGHz protocol decoders | [x] | [x] | [x] |  |
-| NRF24 spectrum analyzer | [x] | [x] | [x] | [x] |
-| NRF24 MouseJack |  | [x] | [x] |  |
-| Passive jamming detection | [x] | [x] | [x] |  |
-| Active RF jamming shipped | Not shipped | [x] | [x] | [x] |
-| Zigbee / 802.15.4 packet capture | [x] |  |  |  |
-| Ethernet W5500 support | [x] | [x] |  |  |
-| Ethernet ARP poisoning / MITM tools | [x] | [x] |  |  |
-| Ethernet fingerprint / port / ping tools | [x] | [x] |  |  |
-| Ethernet DNS / NTP / HTTP / trace tools | [x] |  |  |  |
-| TLS SNI / HTTP / FTP credential capture over Ethernet | [x] |  |  |  |
-| Camera streaming / motion detection | [x] |  |  |  |
-| Motion alerts with webhook support | [x] |  |  |  |
-| Network printer / PJL output | [x] |  |  |  |
-| DIAL / Chromecast testing | [x] |  |  |  |
-| On-device setup wizard | [x] |  |  |  |
-| PIN / password lock | [x] |  | [x] | [x] |
-| On-device OTA / SD firmware update | [x] |  | [x] |  |
-| Firmware verification / rollback protection | [x] |  |  |  |
-| GhostLink peer firmware update | [x] |  |  |  |
-| Wired screen mirroring | [x] |  |  | [x] |
-| Web screen mirroring | [x] | [x] |  |  |
-| SD config backup / restore | [x] |  |  |  |
-| SD file manager / browser | [x] | [x] | [x] |  |
-| Native SD app/plugin system | [x] |  |  |  |
-| Native app SDK / build tooling | [x] |  |  |  |
-| Sandboxed on-device scripting runtime | Lua 5.4 | JavaScript |  |  |
-| Cloud app / script / asset store | [x] | [x] |  |  |
-| Apps gallery / launcher | [x] | [x] |  |  |
-| Ghostchi / virtual pet | [x] | [x] |  |  |
-| Audio player | [x] | [x] |  |  |
-| Microphone spectrum / visualizer | [x] | [x] |  |  |
-| RGB LED visualizer modes | [x] | [x] |  |  |
-| Clock / RTC screen | [x] | [x] |  |  |
-| Compass screen | [x] |  |  |  |
-| Accelerometer screen | [x] |  |  |  |
-| ENV-III temperature / humidity / pressure | [x] |  |  |  |
-| Battery monitoring / fuel gauge support | [x] | [x] |  |  |
-| Sensor / RTC hardware support | [x] | [x] |  |  |
-| M5 Cardputer keyboard support | [x] | [x] |  |  |
-| Android companion app | [x] |  |  |  |
-| Accessibility modes / reduced motion | [x] |  | [x] |  |
-| Custom theme / UI palette system | [x] | [x] | [x] |  |
-| Custom SD asset packs | [x] | [x] |  |  |
-| LoRa support | [x] | [x] |  |  |
-| FM radio support |  | [x] |  |  |
-
-> GhostESP does not ship active jamming features. Distribution, promotion, sale, and use of jamming devices or firmware is illegal in many jurisdictions.
-
-</details>
+### Upstream GhostESP Platform Capabilities
+- **Wi-Fi**: AP/STA/Airspace Monitor, Evil Portal, Karma, Beacon Spam, Handshake/PMKID PCAP & `hc22000` export, Wireshark USB extcap streaming, DHCP starvation, ARP/port/SSH/mDNS/NetBIOS/SNMP scanners, WPA3/SAE tests, DNS Sinkhole, and WiGLE wardriving.
+- **BLE**: General/AirTag/Flipper/raw scans, `bledetect` (Tile, SmartTag, Chipolo, AirPods, FindMy, Fast Pair), BLE spam, GATT enumeration, and OpenDroneID detection.
+- **USB / BadUSB**: ESP32-S3 USB keyboard host, USB SD card passthrough, BadUSB DuckyScript runner, mouse jiggler, and trackpad control.
+- **IR, NFC, SubGHz & LoRa**: Universal IR + Flipper `.ir`, PN532 & ST25R3916 NFC (MIFARE Classic hardnested, EMV, DESFire), CC1101 SubGHz (`.sub`, 20+ decoders), and dual-stack SX1262 LoRa (Meshtastic + MeshCore).
+- **Apps & Extensibility**: LVGL GUI with 21 themes, GhostLink dual-ESP32 pairing, `gbt` native SD app SDK, GhostScript (Lua 5.4), Ghostchi 50-level virtual pet, and Game Boy / GBC emulator.
 
 ---
 
-## Credits
+## 4. System Architecture
 
-Special thanks to:
+```mermaid
+flowchart LR
+    subgraph Hardware ["7Semi ESP32-S3-WROOM-1-N16R8"]
+        WiFiBLE["Wi-Fi / BLE Radios<br/>ESP-IDF v6.1.1"]
+        SPI2["SPI2_HOST<br/>NRF24L01+PA+LNA"]
+        SPI3["SPI3_HOST<br/>ST7789 + XPT2046"]
+        TempRGB["Internal Temp Sensor<br/>WS2812B GPIO 48"]
+        Core["GhostESP Core &amp; God Mode Modules<br/>roguedetect, deauthmon, nrf24lab, selftest"]
+        WiFiBLE --> Core
+        SPI2 <--> Core
+        Core --> SPI3
+        TempRGB <--> Core
+    end
 
-<table>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/justcallmekoko">
-        <img src="https://github.com/justcallmekoko.png" width="80" height="80" style="border-radius: 50%;" alt="JustCallMeKoKo"/><br/>
-        <b>JustCallMeKoKo</b>
-      </a><br/>
-      <sub>ESP32Marauder foundational development</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/thibauts">
-        <img src="https://github.com/thibauts.png" width="80" height="80" style="border-radius: 50%;" alt="thibauts"/><br/>
-        <b>thibauts</b>
-      </a><br/>
-      <sub>CastV2 protocol insights</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/MarcoLucidi01">
-        <img src="https://github.com/MarcoLucidi01.png" width="80" height="80" style="border-radius: 50%;" alt="MarcoLucidi01"/><br/>
-        <b>MarcoLucidi01</b>
-      </a><br/>
-      <sub>DIAL protocol integration</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/SpacehuhnTech">
-        <img src="https://github.com/SpacehuhnTech.png" width="80" height="80" style="border-radius: 50%;" alt="SpacehuhnTech"/><br/>
-        <b>SpacehuhnTech</b>
-      </a><br/>
-      <sub>Reference deauthentication code</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/Spooks4576">
-        <img src="https://github.com/Spooks4576.png" width="80" height="80" style="border-radius: 50%;" alt="Spooks4576"/><br/>
-        <b>Spooks4576</b>
-      </a><br/>
-      <sub>Original GhostESP Developer</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/tototo31">
-        <img src="https://github.com/tototo31.png" width="80" height="80" style="border-radius: 50%;" alt="Tototo31"/><br/>
-        <b>Tototo31</b>
-      </a><br/>
-      <sub>Large contributions to the project</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/WillyJL">
-        <img src="https://github.com/WillyJL.png" width="80" height="80" style="border-radius: 50%;" alt="WillyJL"/><br/>
-        <b>WillyJL</b>
-      </a><br/>
-      <sub>Core Flipper Firmware functionality and BLE Spam code</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/flipperdevices/flipperzero-firmware">
-        <img src="https://github.com/flipperdevices.png" width="80" height="80" style="border-radius: 50%;" alt="flipperdevices"/><br/>
-        <b>Flipper Zero firmware</b>
-      </a><br/>
-      <sub>Core IR &amp; NFC implementation (flipperdevices/flipperzero-firmware &amp; contributors)</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/Garag">
-        <img src="https://github.com/Garag.png" width="80" height="80" style="border-radius: 50%;" alt="Garag"/><br/>
-        <b>Garag</b>
-      </a><br/>
-      <sub>Core NFC library</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/connornishijima">
-        <img src="https://github.com/connornishijima.png" width="80" height="80" style="border-radius: 50%;" alt="connornishijima"/><br/>
-        <b>connornishijima</b>
-      </a><br/>
-      <sub><a href="https://github.com/connornishijima/SensoryBridge">SensoryBridge</a> - MIC RGB visualizer algorithms &amp; inspiration</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/DarkFlippers">
-        <img src="https://github.com/DarkFlippers.png" width="80" height="80" style="border-radius: 50%;" alt="DarkFlippers"/><br/>
-        <b>DarkFlippers</b>
-      </a><br/>
-      <sub>Flipper Zero Unleashed firmware (SubGHz protocol decoders)</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/xMasterX">
-        <img src="https://github.com/xMasterX.png" width="80" height="80" style="border-radius: 50%;" alt="xMasterX"/><br/>
-        <b>xMasterX</b>
-      </a><br/>
-      <sub>Flipper Zero Unleashed SubGHz improvements</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/DecentLabs">
-        <img src="https://github.com/DecentLabs.png" width="80" height="80" style="border-radius: 50%;" alt="DecentLabs"/><br/>
-        <b>DecentLabs</b>
-      </a><br/>
-      <sub><a href="https://github.com/DecentLabs/officeAir">officeAir</a> - multi-pass ARP scanning &amp; lwIP thread-safety techniques</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/jaylikesbunda">
-        <img src="https://github.com/jaylikesbunda.png" width="80" height="80" style="border-radius: 50%;" alt="jaylikesbunda"/><br/>
-        <b>jaylikesbunda</b>
-      </a><br/>
-      <sub>Project maintainer</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/Play2BReal">
-        <img src="https://github.com/Play2BReal.png" width="80" height="80" style="border-radius: 50%;" alt="Play2BReal"/><br/>
-        <b>Play2BReal</b>
-      </a><br/>
-      <sub>WiGLE upload &amp; IO expander support</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/the1anonlypr3">
-        <img src="https://github.com/the1anonlypr3.png" width="80" height="80" style="border-radius: 50%;" alt="the1anonlypr3"/><br/>
-        <b>the1anonlypr3</b>
-      </a><br/>
-      <sub>Art and assets</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/Billi-Green">
-        <img src="https://github.com/Billi-Green.png" width="80" height="80" style="border-radius: 50%;" alt="Billi-Green"/><br/>
-        <b>Billi-Green</b>
-      </a><br/>
-      <sub>Audio &amp; ENV-III sensor support</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/Next-Flip">
-        <img src="https://github.com/Next-Flip.png" width="80" height="80" style="border-radius: 50%;" alt="Next-Flip"/><br/>
-        <b>Next-Flip</b>
-      </a><br/>
-      <sub>Momentum-Firmware - NFC parser base (EMV, DESFire, hardnested, transit parsers; Gallagher by Nick Mooney)</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/noproto">
-        <img src="https://github.com/noproto.png" width="80" height="80" style="border-radius: 50%;" alt="noproto"/><br/>
-        <b>noproto</b>
-      </a><br/>
-      <sub>MIFARE Classic hardnested / nested recovery</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/leptopt1los">
-        <img src="https://github.com/leptopt1los.png" width="80" height="80" style="border-radius: 50%;" alt="leptopt1los"/><br/>
-        <b>Leptopt1los</b>
-      </a><br/>
-      <sub>EMV payment-card parser</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/bettse">
-        <img src="https://github.com/bettse.png" width="80" height="80" style="border-radius: 50%;" alt="bettse"/><br/>
-        <b>bettse</b>
-      </a><br/>
-      <sub><a href="https://github.com/bettse/picopass">picopass</a> - PicoPass / iCLASS support</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/micolous">
-        <img src="https://github.com/micolous.png" width="80" height="80" style="border-radius: 50%;" alt="micolous"/><br/>
-        <b>micolous</b>
-      </a><br/>
-      <sub>Opal transit card parser</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/emilytrau">
-        <img src="https://github.com/emilytrau.png" width="80" height="80" style="border-radius: 50%;" alt="emilytrau"/><br/>
-        <b>emilytrau</b>
-      </a><br/>
-      <sub>myki transit card parser</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/holiman">
-        <img src="https://github.com/holiman.png" width="80" height="80" style="border-radius: 50%;" alt="holiman"/><br/>
-        <b>holiman</b>
-      </a><br/>
-      <sub>loclass - MIFARE key recovery algorithms</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/RfidResearchGroup">
-        <img src="https://github.com/RfidResearchGroup.png" width="80" height="80" style="border-radius: 50%;" alt="RfidResearchGroup"/><br/>
-        <b>RfidResearchGroup</b>
-      </a><br/>
-      <sub>proxmark3 - RFID research tooling</sub>
-    </td>
-    <td align="center">
-      <a href="https://meshtastic.org">
-        <img src="https://raw.githubusercontent.com/meshtastic/design/master/Meshtastic%20Powered%20Logo/M-POWERED_minified.svg" width="80" height="80" alt="M-Powered by Meshtastic"/><br/>
-        <b>Meshtastic®</b>
-      </a><br/>
-      <sub>Mesh framing, crypto, and PhoneAPI reference</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/jgromes/RadioLib">
-        <img src="https://github.com/jgromes.png" width="80" height="80" style="border-radius: 50%;" alt="jgromes"/><br/>
-        <b>RadioLib</b>
-      </a><br/>
-      <sub>SX126x driver reference</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/agl/curve25519-donna">
-        <img src="https://github.com/agl.png" width="80" height="80" style="border-radius: 50%;" alt="agl"/><br/>
-        <b>curve25519-donna</b>
-      </a><br/>
-      <sub>X25519 for Meshtastic PKI directs (BSD, vendored verbatim)</sub>
-    </td>
-    <td align="center">
-      <a href="https://github.com/HighCodeh/TentacleOS">
-        <img src="https://github.com/HighCodeh.png" width="80" height="80" style="border-radius: 50%;" alt="HighCodeh"/><br/>
-        <b>TentacleOS</b>
-      </a><br/>
-      <sub>LoRa modem preset table cross-check (GPL-3.0, no code used)</sub>
-    </td>
-  </tr>
-</table>
+    subgraph Desktop ["GhostESP Command Center V5 (desktop/)"]
+        Serial["GhostSerialTransceiver<br/>serial_comm.py"]
+        Parser["GhostTelemetryParser<br/>parsers.py"]
+        DSP["NumPy DSP Engine<br/>dsp.py"]
+        DB["SQLite WAL Store<br/>ghost_telemetry.db"]
+        GUI["17-View PySide6 GUI<br/>Spectrum, Mirror, Thermal, Foxhunt"]
+        Serial --> Parser
+        Parser --> DSP
+        Parser --> DB
+        DSP --> GUI
+        DB --> GUI
+        GUI --> Serial
+    end
 
-### Attributions
-
-LoRa region slot math, header layout, AES-CTR nonce, PKI wire format, and BLE PhoneAPI sequencing are modeled on Meshtastic® firmware and protobufs (GPL-3.0). SX126x bring-up references RadioLib documentation. X25519 is vendored verbatim from curve25519-donna (Google Inc., BSD, see [LICENSES/curve25519-donna-BSD.txt](LICENSES/curve25519-donna-BSD.txt)); all other GhostESP LoRa code is original under this project's GPL-3.0.
-
-> Meshtastic® is a registered trademark of Meshtastic LLC. Meshtastic software components are released under various licenses, see GitHub for details. No warranty is provided - use at your own risk.
-
-GhostESP is not affiliated with or endorsed by Meshtastic.
+    Core <-->|"USB-Serial-JTAG (COM5) / UART1 (COM6)<br/>CLI + [TEMP_JSON] + RGB565 Mirror"| Serial
+```
 
 ---
 
-## Contributing
+## 5. Technology Stack
 
-GhostESP welcomes contributions, from a one-line board config to a new feature.
-
-- **Adding a board**: https://docs.ghostesp.net/latest/development/custom-board-configs/
-- **Fixing a bug or adding a feature**: check [open issues](https://github.com/GhostESP-Revival/GhostESP/issues) - anything tagged `good first issue` is a solid place to start.
-- **Building a native app**: see the `gbt` (Ghost Build Tool) [docs](https://docs.ghostesp.net/latest/development/gbt/) and example apps (Device Inspector, ESP32Finder) for the SDK pattern.
-- Questions before you start? Ask in [Discord](https://discord.gg/5cyNmUMgwh) - the team is responsive.
-
----
-
-## Disclaimers
-
-Ghost ESP is intended solely for educational and ethical security research. Unauthorized or malicious use is illegal. Familiarize yourself with your local laws, and always obtain proper permission before conducting any network tests.
-
-> **Note:** this is a detached fork of [Spooky's GhostESP](https://github.com/Spooks4576/Ghost_ESP), which has been archived and is no longer in development.
-
-For guidelines on using the GhostESP name and logo, see [BRAND GUIDELINES](BRAND_GUIDELINES.md).
-
-Interested in becoming an official partner? Email `partners@ghostesp.net`.
+| Subsystem | Technologies |
+| :--- | :--- |
+| **Firmware Core** | C / C++, Espressif ESP-IDF `v6.1.1`, FreeRTOS, LWIP (DHCP hostname: `Hitesh's ESP S3`), NimBLE, LVGL |
+| **Desktop GUI** | Python `3.10+`, PySide6 (`>=6.5.0`), Matplotlib (`>=3.8.0`), PyInstaller (`GhostESP_Command_Center.spec`) |
+| **DSP & Analytics** | NumPy (5-tap Hanning convolution, temporal IIR/EMA, waterfall matrices, path-loss distance estimation) |
+| **Serial & Storage** | `pyserial` (`>=3.5`), SQLite3 in WAL mode (7-table schema in `desktop/database.py`), CSV/JSON/PCAP exporters |
+| **Testing & Tooling** | `pytest` (`>=8.0.0`), `esptool`, CMake, PowerShell (`flash_v3.ps1`), `build.py` |
 
 ---
 
-## Open Source Contributions
+## 6. Repository Structure
 
-This project is open source and welcomes your contributions. If you've added new features or enhanced device support, please submit your changes!
+```text
+Custom-GhostESP-Firmware/
+├── binaries/                        # Pre-built V3 firmware binaries (bootloader, partition-table, Ghost_ESP_IDF.bin)
+├── components/                      # Custom ESP-IDF components & drivers
+├── configs/                         # Board-specific sdkconfig overrides
+├── desktop/                         # GhostESP Command Center V5 (PySide6 Desktop Suite)
+│   ├── modules/
+│   │   └── sdr_abstraction.py       # Host-side SDR interface check (RTL-SDR / HackRF)
+│   ├── tests/
+│   │   ├── test_app_protocol_db.py  # Protocol & SQLite database unit tests
+│   │   └── test_v5_exhaustive.py    # Exhaustive V5 parser, DSP & GUI tests
+│   ├── app.py                       # 17-view PySide6 Command Center application
+│   ├── database.py                  # Thread-safe 7-table SQLite WAL store
+│   ├── dsp.py                       # NumPy RF spectrum, waterfall, thermal & BLE DSP engine
+│   ├── oui.py                       # IEEE OUI vendor lookup table
+│   ├── parsers.py                   # ANSI-safe telemetry parser, RGB565 decoder & NRF24 PCAP writer
+│   ├── serial_comm.py               # Thread-safe serial transceiver
+│   ├── theme.py                     # Dark engineering Qt stylesheet
+│   ├── GhostESP_Command_Center.spec # PyInstaller Windows executable build spec
+│   └── requirements.txt             # Desktop Python dependencies
+├── docs/                            # Audits (v4_audit, v5_desktop_audit), Hugo docs & images
+├── main/                            # ESP-IDF application source
+│   ├── core/                        # CLI, Screen Mirror, serial manager, Ghostchi, crypto, OUI DB
+│   ├── features/                    # Wi-Fi, BLE, and Ethernet feature engines
+│   ├── gui/                         # LVGL router, themes, live charts, touch & animation views
+│   ├── hardware/                    # Board config, display/touch/RGB/sensor drivers
+│   ├── managers/                    # Radio, SD, USB, IR, NFC, LoRa, SubGHz, Plugin & OTA managers
+│   ├── modules/                     # God Mode modules: rogue_detector, deauth_monitor, nrf24_lab, profile_manager, self_test, temp_monitor
+│   ├── scans/                       # PCAP, radiotap, and scan engines
+│   └── main.c                       # Firmware entry point
+├── scripts/                         # ESP-IDF Kconfig alignment & build helpers
+├── CMakeLists.txt                   # Root ESP-IDF CMake configuration
+├── flash_v3.ps1                     # Windows PowerShell flashing script for 16MB ESP32-S3
+├── sdkconfig.defaults               # Baseline ESP32-S3 N16R8 Kconfig defaults
+├── LICENSE                          # GNU General Public License v3.0
+└── README.md                        # Master repository documentation
+```
+
+---
+
+## 7. Hardware Requirements
+
+### Authoritative 7Semi ESP32-S3-WROOM-1-N16R8 Pinout (`desktop/app.py`)
+
+| GPIO Assignment | Subsystem | Hardware Details | Lock Status |
+| :--- | :--- | :--- | :--- |
+| `GPIO 5, 6, 7, 15, 16` | **SPI3 Display** | 2.8" ST7789 240×320 (`CS=5`, `DC=6`, `RST=7`, `MOSI=15`, `SCK=16`) | Locked |
+| `GPIO 21, 39, 40` | **Resistive Touch** | XPT2046 Touch Controller (`T_CS=21`, `T_DO=39`, `T_IRQ=40`) | Locked |
+| `GPIO 10, 11, 12, 13, 14` | **SPI2 RF Front-End** | NRF24L01+PA+LNA (`CS=10`, `MOSI=11`, `SCK=12`, `MISO=13`, `CE=14`) | HW Dependent |
+| `GPIO 8, 9` | **I2C0 Primary** | External I2C Bus (`SDA=8`, `SCL=9`) | Configured |
+| `GPIO 1, 2, 4, 47` | **SD Card (SPI/SDMMC)** | Optional SD Slot (`CS=4`, `CLK=1`, `MOSI=2`, `MISO=47`) | Board Config |
+| `GPIO 17, 18` | **UART2 / Peer Comm** | Internal Peer UART2 (`TX=17`, `RX=18`) | Relocated V4 |
+| `GPIO 19, 20` | **USB-OTG Native PHY** | USB-Serial-JTAG (`COM5`) & TinyUSB BadUSB/MSC | Silicon Locked |
+| `GPIO 27–32` | **Internal Flash** | 16 MB Quad/Octal SPI Flash | Silicon Locked |
+| `GPIO 33–38` | **Internal PSRAM** | 8 MB Octal PSRAM (`AP_3v3`) | Silicon Locked |
+| `GPIO 43, 44` | **UART1 Telemetry** | CP210x Bridge (`COM6`) / GPS `RX=44` | Active |
+| `GPIO 48` | **Onboard RGB** | WS2812B NeoPixel Status LED | Active |
+
+---
+
+## 8. Software Requirements
+
+- **Firmware Build**: Espressif **ESP-IDF v6.1.1** (`idf.py`), Python 3.10+, and `esptool`.
+- **Desktop Command Center**: Python 3.10+, `pyserial >= 3.5`, `PySide6 >= 6.5.0`, `matplotlib >= 3.8.0`, `numpy`, and `pytest >= 8.0.0`.
+- **Operating System**: Windows 10/11 (PowerShell `flash_v3.ps1` & PyInstaller `.exe`), Linux, or macOS.
+
+---
+
+## 9. Installation and Setup
+
+### 1. Clone the Repository
+```powershell
+git clone https://github.com/Hitesh070/Custom-GhostESP-Firmware.git
+cd Custom-GhostESP-Firmware
+```
+
+### 2. Flash Pre-Built Firmware (Windows)
+Ensure the ESP32-S3 is connected via Native USB (`COM5` or target port) and run:
+```powershell
+.\flash_v3.ps1 -Port COM5 -Baud 460800
+```
+
+### 3. Build Firmware from Source (ESP-IDF v6.1.1)
+```powershell
+idf.py set-target esp32s3
+idf.py build
+idf.py -p COM5 flash monitor
+```
+
+### 4. Install Desktop Command Center Dependencies
+```powershell
+pip install -r desktop/requirements.txt
+pip install numpy
+```
+
+---
+
+## 10. Usage Instructions
+
+### Launching the PySide6 Desktop Command Center
+```powershell
+python desktop/app.py
+```
+
+### Running the Automated Desktop Test Suite
+```powershell
+pytest -v desktop/tests/
+```
+
+### Packaging a Standalone Windows Executable
+```powershell
+cd desktop
+pyinstaller GhostESP_Command_Center.spec
+```
+The compiled binary is output to `desktop/dist/GhostESP_Command_Center.exe`.
+
+---
+
+## 11. System Workflow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant ESP as "ESP32-S3 Firmware"
+    participant RF as "Wi-Fi / BLE / NRF24"
+    participant Ser as "Serial / USB CDC"
+    participant Desk as "PySide6 Command Center"
+    participant DB as "SQLite WAL + DSP"
+
+    Desk->>Ser: "Send command (e.g. profile, roguedetect, nrf24lab sweep)"
+    Ser->>ESP: "Dispatch CLI command"
+    ESP->>RF: "Configure radio / execute scan or sweep"
+    RF-->>ESP: "Raw frames, RPD energy, or thermal sample"
+    ESP-->>Ser: "Emit structured logs, [TEMP_JSON], or RGB565 frames"
+    Ser-->>Desk: "GhostTelemetryParser strips ANSI and decodes"
+    Desk->>DB: "Apply NumPy DSP smoothing and persist to SQLite"
+    DB-->>Desk: "Render Spectrum, Waterfall, Thermal, or Screen Mirror"
+```
+
+---
+
+## 12. API Documentation (Serial CLI & Telemetry Protocol)
+
+All interfaces (on-device LVGL UI, Desktop Command Center, and USB Serial) drive the same firmware CLI:
+
+| Command | Module | Description |
+| :--- | :--- | :--- |
+| `help` / `help godmode` | Core CLI | Lists standard and God Mode research commands |
+| `selftest` | `self_test.c` | Runs SRAM, Octal PSRAM, I2C0, SPI2, SPI3, UART1, USB, and RGB LED checks |
+| `profile [name]` | `profile_manager.c` | Switches between 8 radio/power isolation profiles (`profile list`) |
+| `roguedetect` | `rogue_detector.c` | Starts/reports multi-vector Rogue AP & Evil Twin threat scoring |
+| `deauthmon` | `deauth_monitor.c` | Monitors 802.11 deauth/disassoc bursts with MAC & reason code attribution |
+| `nrf24lab [subcmd]` | `nrf24_lab.c` | Inspects 24 NRF24 registers, runs 126-ch RPD sweep, or executes link benchmark |
+| `temp [json\|c\|f\|interval]` | `temp_monitor.c` | Streams `[TEMP_JSON]` on-chip thermal telemetry |
+| `scanap` / `list -a` | Wi-Fi Manager | Scans and lists discovered access points |
+| `blescan -t` / `bledetect` | BLE Manager | Scans BLE devices with tracker/OUI classification |
+| `ghost [matrix\|radar\|companion]` | `ghost_eastereggs.c` | Launches terminal animations and achievement tracking |
+
+---
+
+## 13. Results and Demonstration
+
+- **Hardware Bring-Up & Pin Isolation**: Verified concurrent operation of ST7789 240×320 (`SPI3_HOST`), XPT2046 touch, NRF24L01+PA+LNA (`SPI2_HOST`), and 8 MB Octal PSRAM without boot-strapping or DMA conflicts.
+- **Desktop Suite Verification**: Automated protocol, SQLite WAL, and V5 DSP/GUI unit tests are maintained in `desktop/tests/test_app_protocol_db.py` and `desktop/tests/test_v5_exhaustive.py`.
+- **Audit Reports**: Detailed engineering audit logs are preserved in `docs/v4_audit/` and `docs/v5_desktop_audit/`.
+
+---
+
+## 14. Configuration
+
+- **Firmware Kconfig**: `sdkconfig.defaults` and `CMakeLists.txt` (includes `scripts/prepare_idf_wifi_kconfig.py` for ESP-IDF v6.1 Wi-Fi cache alignment).
+- **Partition Tables**: 16 MB and 8 MB partition layouts (`partitions_ota_16mb.csv`, `partitions.csv`, etc.).
+- **Desktop Persistence**: Telemetry and session logs are stored locally in `desktop/ghost_telemetry.db` using SQLite WAL mode.
+
+---
+
+## 15. Troubleshooting
+
+| Issue | Probable Cause | Resolution |
+| :--- | :--- | :--- |
+| **COM port not detected or flash fails** | Board not in USB-Serial-JTAG mode or wrong port | Hold `BOOT`, tap `RESET`, release `BOOT`, and pass `-Port COMx` to `flash_v3.ps1`. |
+| **NRF24L01+ sweep returns all zeros** | Insufficient 3.3 V current or SPI2 wiring mismatch | Verify 10–100 µF decoupling capacitor on NRF24 VCC and check `GPIO 10–14` (`SPI2_HOST`). |
+| **Screen Mirror appears blank** | Display driver disabled in active profile | Switch to `Combined` profile or verify `ST7789` on `SPI3_HOST` (`GPIO 5/6/7/15/16`). |
+| **PySide6 GUI fails to launch** | Missing `numpy` or `PySide6` dependency | Run `pip install -r desktop/requirements.txt` and `pip install numpy`. |
+
+---
+
+## 16. Future Improvements
+
+- [ ] **Host SDR Correlation**: Complete live IQ/spectrum streaming hooks in `desktop/modules/sdr_abstraction.py` for RTL-SDR and HackRF alongside NRF24 sweeps.
+- [ ] **Automated CI Desktop Tests**: Add GitHub Actions workflow running `pytest desktop/tests/` on pull requests.
+- [ ] **Signed Firmware Manifests**: Integrate cryptographic verification for local `binaries/` releases.
+
+---
+
+## 17. Contributing
+
+Contributions, bug reports, and hardware profile improvements are welcome:
+1. Fork the repository and create a feature branch from `v4`.
+2. Verify firmware compilation with `idf.py build` and desktop tests with `pytest -v desktop/tests/`.
+3. Open a Pull Request describing hardware tested and verification results.
+
+---
+
+## 18. License
+
+This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details. Third-party attributions (including `curve25519-donna` BSD license) are located in `LICENSES/`.
+
+---
+
+## 19. Acknowledgements and References
+
+- **[GhostESP-Revival/GhostESP](https://github.com/GhostESP-Revival/GhostESP)**: Upstream ESP-IDF-native wireless research platform and community contributors.
+- **Espressif Systems**: ESP-IDF v6.1.1 SDK, NimBLE, and LVGL hardware acceleration support.
+- **Meshtastic®**, **RadioLib**, **Momentum-Firmware**, and **Flipper Zero** open-source protocol references credited in upstream GhostESP.
+
+---
+
+## 20. Author / Project Maintainer
+
+- **Developer**: Hitesh V S
+- **GitHub**: [@Hitesh070](https://github.com/Hitesh070)
