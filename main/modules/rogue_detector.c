@@ -16,6 +16,7 @@ static uint32_t s_record_count = 0;
 static uint32_t s_threat_count = 0;
 static bool s_active = false;
 static SemaphoreHandle_t s_mutex = NULL;
+static portMUX_TYPE s_spinlock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_last_alert_time_ms = 0;
 
 static const char *auth_mode_to_str(uint8_t authmode) {
@@ -41,12 +42,17 @@ static uint32_t get_time_ms(void) {
 esp_err_t rogue_detector_init(void) {
     if (!s_mutex) {
         s_mutex = xSemaphoreCreateMutex();
+        if (!s_mutex) {
+            return ESP_ERR_NO_MEM;
+        }
     }
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         memset(s_records, 0, sizeof(s_records));
         s_record_count = 0;
+        portENTER_CRITICAL(&s_spinlock);
         s_threat_count = 0;
         s_active = false;
+        portEXIT_CRITICAL(&s_spinlock);
         xSemaphoreGive(s_mutex);
     }
     ESP_LOGI(TAG, "Rogue AP & Evil Twin Detection Engine initialized");
@@ -54,9 +60,16 @@ esp_err_t rogue_detector_init(void) {
 }
 
 esp_err_t rogue_detector_start(void) {
-    if (!s_mutex) rogue_detector_init();
+    if (!s_mutex && rogue_detector_init() != ESP_OK) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (!s_mutex) {
+        return ESP_ERR_NO_MEM;
+    }
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        portENTER_CRITICAL(&s_spinlock);
         s_active = true;
+        portEXIT_CRITICAL(&s_spinlock);
         xSemaphoreGive(s_mutex);
 
         /* Ingest existing scanned APs from ap_scan if available */
@@ -78,36 +91,56 @@ esp_err_t rogue_detector_start(void) {
 }
 
 esp_err_t rogue_detector_stop(void) {
-    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (!s_mutex) {
+        portENTER_CRITICAL(&s_spinlock);
         s_active = false;
+        portEXIT_CRITICAL(&s_spinlock);
+        return ESP_OK;
+    }
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        portENTER_CRITICAL(&s_spinlock);
+        s_active = false;
+        portEXIT_CRITICAL(&s_spinlock);
         xSemaphoreGive(s_mutex);
         ESP_LOGI(TAG, "Passive rogue detection stopped");
         return ESP_OK;
     }
-    return ESP_OK;
+    return ESP_ERR_TIMEOUT;
 }
 
 bool rogue_detector_is_active(void) {
-    return s_active;
+    portENTER_CRITICAL(&s_spinlock);
+    bool active = s_active;
+    portEXIT_CRITICAL(&s_spinlock);
+    return active;
 }
 
 void rogue_detector_clear(void) {
-    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (!s_mutex) {
+        return;
+    }
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         memset(s_records, 0, sizeof(s_records));
         s_record_count = 0;
+        portENTER_CRITICAL(&s_spinlock);
         s_threat_count = 0;
+        portEXIT_CRITICAL(&s_spinlock);
         xSemaphoreGive(s_mutex);
         ESP_LOGI(TAG, "Candidate database cleared");
     }
 }
 
 uint32_t rogue_detector_get_threat_count(void) {
-    return s_threat_count;
+    portENTER_CRITICAL(&s_spinlock);
+    uint32_t count = s_threat_count;
+    portEXIT_CRITICAL(&s_spinlock);
+    return count;
 }
 
 static void rogue_detector_ingest_internal(const uint8_t *bssid, const char *ssid, uint8_t channel, int8_t rssi, uint8_t authmode, bool bypass_active_check) {
     if (!bssid || !ssid || ssid[0] == '\0') return;
-    if (!bypass_active_check && !s_active) return;
+    if (!s_mutex) return;
+    if (!bypass_active_check && !rogue_detector_is_active()) return;
 
     uint32_t now = get_time_ms();
     bool emit_alert = false;
@@ -127,7 +160,9 @@ static void rogue_detector_ingest_internal(const uint8_t *bssid, const char *ssi
             /* Known BSSID: check for security downgrade */
             if (s_records[i].authmode > 0 && authmode == 0) {
                 if (s_records[i].threat_type == ROGUE_TYPE_NONE) {
+                    portENTER_CRITICAL(&s_spinlock);
                     s_threat_count++;
+                    portEXIT_CRITICAL(&s_spinlock);
                 }
                 s_records[i].threat_type = ROGUE_TYPE_SECURITY_DOWNGRADE;
                 snprintf(s_records[i].evidence, sizeof(s_records[i].evidence),
@@ -136,7 +171,9 @@ static void rogue_detector_ingest_internal(const uint8_t *bssid, const char *ssi
             /* Check for unexplained channel jump */
             if (s_records[i].channel != channel) {
                 if (s_records[i].threat_type == ROGUE_TYPE_NONE) {
+                    portENTER_CRITICAL(&s_spinlock);
                     s_threat_count++;
+                    portEXIT_CRITICAL(&s_spinlock);
                 }
                 s_records[i].threat_type = ROGUE_TYPE_CHANNEL_ANOMALY;
                 snprintf(s_records[i].evidence, sizeof(s_records[i].evidence),
@@ -190,7 +227,9 @@ static void rogue_detector_ingest_internal(const uint8_t *bssid, const char *ssi
                         snprintf(r->evidence, sizeof(r->evidence),
                                  "Evil Twin (OUI Mismatch vs %s)", orig_bssid);
                     }
+                    portENTER_CRITICAL(&s_spinlock);
                     s_threat_count++;
+                    portEXIT_CRITICAL(&s_spinlock);
 
                     if (now - s_last_alert_time_ms > 2000) {
                         s_last_alert_time_ms = now;
@@ -235,7 +274,14 @@ void rogue_detector_process_ap(const uint8_t *bssid, const char *ssid, uint8_t c
 }
 
 void rogue_detector_dump_status(void) {
-    if (!s_mutex) rogue_detector_init();
+    if (!s_mutex && rogue_detector_init() != ESP_OK) {
+        glog("Rogue detector unavailable.\n");
+        return;
+    }
+    if (!s_mutex) {
+        glog("Rogue detector unavailable.\n");
+        return;
+    }
 
     bool needs_ingest = false;
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
@@ -263,11 +309,16 @@ void rogue_detector_dump_status(void) {
         return;
     }
 
+    portENTER_CRITICAL(&s_spinlock);
+    bool active = s_active;
+    uint32_t threat_count = s_threat_count;
+    portEXIT_CRITICAL(&s_spinlock);
+
     glog("\n=================================================================================\n");
     glog("                   GHOSTESP ROGUE AP & EVIL TWIN RADAR REPORT                    \n");
     glog("=================================================================================\n");
     glog(" Status: %s | Tracked APs: %lu | Threats Detected: %lu\n",
-         s_active ? "ACTIVE (Scanning)" : "IDLE", (unsigned long)s_record_count, (unsigned long)s_threat_count);
+         active ? "ACTIVE (Scanning)" : "IDLE", (unsigned long)s_record_count, (unsigned long)threat_count);
     glog("---------------------------------------------------------------------------------\n");
     glog(" BSSID             | Ch | RSSI | Security       | SSID                 | Threat  \n");
     glog("-------------------+----+------+----------------+----------------------+---------\n");

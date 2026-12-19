@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import json
-import math
 import sys
 from pathlib import Path
 
@@ -14,14 +13,18 @@ DESKTOP_DIR = Path(__file__).resolve().parents[1]
 if str(DESKTOP_DIR) not in sys.path:
     sys.path.insert(0, str(DESKTOP_DIR))
 
+from app import COMMON_COMMANDS, PINOUT_ROWS, GhostCommandCenterWindow
+from parsers import GhostTelemetryParser
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton, QTableWidget
-
-from app import GhostCommandCenterWindow
-from database import GhostDatabase
-from parsers import GhostTelemetryParser
-from serial_comm import GhostSDRInterface, GhostSerialTransceiver
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+)
+from serial_comm import GhostSDRInterface
 
 
 @pytest.fixture
@@ -53,6 +56,27 @@ def test_navigation_all_17_views(tmp_path, monkeypatch, qapp):
         qapp.processEvents()
 
 
+def test_theme_switching_and_grouped_navigation(tmp_path, monkeypatch, qapp):
+    win, _ = _make_window(tmp_path, monkeypatch)
+    try:
+        assert win.theme_combo.count() == 3
+        assert set(win._nav_section_labels) == {"OPERATIONS", "DEVICE", "WIRELESS", "RF LAB", "TOOLS", "DATA"}
+        for i in range(win.theme_combo.count()):
+            win.theme_combo.setCurrentIndex(i)
+            qapp.processEvents()
+            assert win.stack.count() == 21
+
+        win.theme_combo.setCurrentIndex(0)
+        win.nav_search.setText("wifi")
+        shown = [i for i, btn in enumerate(win.nav_buttons) if not btn.isHidden()]
+        assert shown == [6]
+        win.nav_search.setText("")
+        assert all(not btn.isHidden() for btn in win.nav_buttons)
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
 def test_every_command_button_connected_and_offline_safe(tmp_path, monkeypatch, qapp):
     win, sent = _make_window(tmp_path, monkeypatch)
     warnings: list[str] = []
@@ -72,6 +96,8 @@ def test_every_command_button_connected_and_offline_safe(tmp_path, monkeypatch, 
         for expected in ("temp json", "selftest", "scanap", "stopscan", "list -a", "wpa3check",
                          "congestion", "roguedetect start", "deauthmon start", "bledetect",
                          "blescan -t", "listairtags", "listflippers", "nrf24lab diag",
+                         "nrf24lab scan", "nrf24lab monitor", "nrf24lab stop",
+                         "gpsinfo", "gpsinfo -s", "gpspin", "gpsbaud",
                          "profile list", "mem", "ps", "df", "coredump", "badusb list"):
             assert expected in sent, f"Missing sent command: {expected}"
         # BadUSB builtin must have been blocked by unchecked checkbox
@@ -159,7 +185,7 @@ def test_disconnect_clears_stale_live_indicators(tmp_path, monkeypatch, qapp):
 
 
 def test_console_history_clear_and_exports(tmp_path, monkeypatch, qapp):
-    win, sent = _make_window(tmp_path, monkeypatch)
+    win, _sent = _make_window(tmp_path, monkeypatch)
     try:
         win.console_in.setText("temp json")
         win._send_console_input()
@@ -206,7 +232,8 @@ def test_honest_sdr_and_requirements_sync():
 
 def test_screen_mirror_binary_decode_and_controls(tmp_path, monkeypatch, qapp):
     import struct
-    from parsers import MIRROR_END_BYTES, MIRROR_HDR_FMT, MIRROR_MAGIC_BYTES, extract_mirror_packets
+
+    from parsers import MIRROR_END_BYTES, MIRROR_HDR_FMT, extract_mirror_packets
 
     # Pack INFO (240x320) + 2x1 RGB444 (cmd=0x06) packet
     info_hdr = struct.pack(MIRROR_HDR_FMT, 0x47455350, 0x01, 240, 320, 16, 0, 0)
@@ -218,7 +245,7 @@ def test_screen_mirror_binary_decode_and_controls(tmp_path, monkeypatch, qapp):
     assert len(pkts) == 2
     assert len(buf) == 0
 
-    win, sent = _make_window(tmp_path, monkeypatch)
+    win, _sent = _make_window(tmp_path, monkeypatch)
     try:
         for pkt in pkts:
             win._on_mirror_packet_ui(*pkt)
@@ -228,6 +255,86 @@ def test_screen_mirror_binary_decode_and_controls(tmp_path, monkeypatch, qapp):
         assert win.mirror_img.pixelColor(0, 0).red() == 255
         assert win.mirror_img.pixelColor(1, 0).red() == 255
         assert win.mirror_img.pixelColor(1, 0).green() == 0
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_r6_nrfbox_ui_and_r5_gps_controls(tmp_path, monkeypatch, qapp):
+    # 1. R5 Pinout & COMMON_COMMANDS contracts
+    pin_text = " | ".join(" ".join(row) for row in PINOUT_ROWS)
+    assert "u-blox NEO-6M GPS RX (UART1 @ 9600 bps)" in pin_text
+    assert "UART2 TX / Future CC1101 CSN" in pin_text
+    assert "Console UART0 (TX=43, RX=44)" in pin_text
+    for cmd in ("nrf24lab scan", "nrf24lab monitor", "gpsinfo", "gpsinfo -s", "gpspin", "gpsbaud"):
+        assert cmd in COMMON_COMMANDS
+
+    win, sent = _make_window(tmp_path, monkeypatch)
+    try:
+        # 2. Preserve nrf_pkt_table columns 0..7
+        headers = [win.nrf_pkt_table.horizontalHeaderItem(c).text() for c in range(win.nrf_pkt_table.columnCount())]
+        assert headers[4] == "Protocol Decode"
+        assert headers[6] == "Raw Hex (32B)"
+        assert headers[7] == "Radio"
+
+        # 3. Monitor toggle sends nrf24lab monitor -> nrf24lab stop
+        win.nrf_monitor_btn.setChecked(True)
+        assert sent[-1] == "nrf24lab monitor"
+        assert win.nrf_wf_monitor_btn.isChecked()
+        win.nrf_wf_monitor_btn.setChecked(False)
+        assert sent[-1] == "nrf24lab stop"
+        assert not win.nrf_monitor_btn.isChecked()
+
+        # 4. Firmware [NRF24_DETECT] updates badge, band readout, and logs HIGH alert on interference
+        win._on_serial_line_ui(
+            "[NRF24_DETECT] active=90 occ_pct=71 peak_ch=50 peak_pct=88 ble37=20 ble38=30 ble39=15 best_wifi=1 class=BROADBAND_INTERFERENCE"
+        )
+        assert win.nrf_interf_badge.text() == "ISM: INTERFERENCE DETECTED"
+        assert "71%" in win.nrf_band_readout.text()
+        assert "20/30/15%" in win.nrf_band_readout.text()
+        assert "CH 1" in win.nrf_band_readout.text()
+        assert win.timeline_table.rowCount() >= 1
+        assert win.timeline_table.item(0, 1).text() == "NRF24_ISM"
+        assert win.timeline_table.item(0, 2).text() == "HIGH"
+
+        # 5. Local DSP fallback on nrf24_sweep_complete without [NRF24_DETECT] + Waterfall Max-Hold trace
+        prev_rows = win.timeline_table.rowCount()
+        bins = ["0"] * 126
+        bins[95] = "95"
+        bins[96] = "75"
+        win._on_serial_line_ui("[NRF24_SWEEP] " + ",".join(bins))
+        win._on_serial_line_ui("Sweep complete (126/126 channels scanned).")
+        assert win.nrf_interf_badge.text() == "ISM: INTERFERENCE DETECTED"
+        assert "NARROWBAND_CARRIER" in win.nrf_band_readout.text()
+        assert win.timeline_table.rowCount() == prev_rows + 1
+        assert any(ln.get_label() == "Max-Hold" for ln in win.nrf_wf_top_ax.lines)
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_dashboard_dual_nrf_and_wardriving_stream(tmp_path, monkeypatch, qapp):
+    from PySide6.QtWidgets import QFileDialog
+
+    win, sent = _make_window(tmp_path, monkeypatch)
+    try:
+        assert win.wd_mode_combo.count() == 3
+        out_csv = tmp_path / "laptop_wardrive.csv"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(out_csv), "CSV")))
+
+        win.wd_mode_combo.setCurrentIndex(0)
+        win._start_wardriving_ui()
+        assert sent[-1] == "startwd --stream"
+
+        row = "AA:BB:CC:DD:EE:FF,HomeNet,[WPA2-PSK-CCMP][ESS],2026-12-13 12:00:00,6,2437,-61,13.082700,80.270700,14,5.0,,,WIFI"
+        win._on_serial_line_ui(f"[WD_CSV] {row}")
+        assert win._wardrive_rows == 1
+
+        win._stop_wardriving_ui()
+        assert sent[-1] == "startwd -s"
+        text = out_csv.read_text(encoding="utf-8")
+        assert "WigleWifi-1.4" in text
+        assert row in text
     finally:
         win.close()
         qapp.processEvents()

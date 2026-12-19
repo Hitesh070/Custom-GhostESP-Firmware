@@ -13,6 +13,8 @@
 #include "managers/settings_manager.h"
 #include "gui/accessibility_fonts.h"
 #include "core/esp_comm_manager.h"
+#include "managers/nrf24_remote_manager.h"
+#include "modules/nrf24_lab.h"
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
@@ -71,6 +73,7 @@ static lv_timer_t *s_timer = NULL;
 static spi_device_handle_t s_spi_dev = NULL;
 static spi_host_device_t s_spi_host = SPI2_HOST;
 static bool s_spi_bus_initialized_by_us = false;
+static volatile bool s_hw_active = false;
 #endif
 static bool s_hw_ready = false;
 static bool s_paused = false;
@@ -333,7 +336,46 @@ static void nrf24_toggle_pause(void) {
 }
 
 #ifdef CONFIG_HAS_NRF24
+static void nrf24_hw_stop_locked(void) {
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
+
+    if (s_spi_dev) {
+        spi_bus_remove_device(s_spi_dev);
+        s_spi_dev = NULL;
+    }
+
+    if (s_spi_bus_initialized_by_us) {
+        spi_bus_free(s_spi_host);
+        s_spi_bus_initialized_by_us = false;
+    }
+
+    gpio_config_t cs_cfg = {
+        .pin_bit_mask = (1ULL << CONFIG_NRF24_CSN_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&cs_cfg);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_CSN_PIN, 1);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
+
+    s_hw_ready = false;
+    s_hw_active = false;
+}
+
 static esp_err_t nrf24_hw_start(void) {
+    if (nrf24_remote_manager_is_running()) {
+        nrf24_remote_manager_stop();
+    }
+    nrf24_lab_stop_all();
+
+    if (!nrf24_lab_bus_lock(500)) {
+        ESP_LOGE(TAG, "Failed to lock SPI2 NRF24 mutex");
+        return ESP_ERR_TIMEOUT;
+    }
+
+    s_hw_active = true;
     s_spi_host = nrf24_spi_host_from_config();
 
     ESP_LOGI(TAG,
@@ -345,6 +387,28 @@ static esp_err_t nrf24_hw_start(void) {
              CONFIG_NRF24_CSN_PIN,
              CONFIG_NRF24_CE_PIN);
 
+#ifdef CONFIG_HAS_NRF24_2
+    gpio_config_t rf2_cs_cfg = {
+        .pin_bit_mask = (1ULL << CONFIG_NRF24_2_CSN_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&rf2_cs_cfg);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_2_CSN_PIN, 1);
+
+    gpio_config_t rf2_ce_cfg = {
+        .pin_bit_mask = (1ULL << CONFIG_NRF24_2_CE_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&rf2_ce_cfg);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_2_CE_PIN, 0);
+#endif
+
     gpio_config_t io_cfg = {
         .pin_bit_mask = (1ULL << CONFIG_NRF24_CE_PIN),
         .mode = GPIO_MODE_OUTPUT,
@@ -355,6 +419,8 @@ static esp_err_t nrf24_hw_start(void) {
     esp_err_t err = gpio_config(&io_cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "CE gpio_config failed: %s", esp_err_to_name(err));
+        s_hw_active = false;
+        nrf24_lab_bus_unlock();
         return err;
     }
     gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
@@ -378,6 +444,8 @@ static esp_err_t nrf24_hw_start(void) {
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "spi_bus_initialize failed: %s", esp_err_to_name(err));
+        s_hw_active = false;
+        nrf24_lab_bus_unlock();
         return err;
     }
 
@@ -396,6 +464,8 @@ static esp_err_t nrf24_hw_start(void) {
             s_spi_bus_initialized_by_us = false;
         }
         s_spi_dev = NULL;
+        s_hw_active = false;
+        nrf24_lab_bus_unlock();
         return err;
     }
 
@@ -417,7 +487,8 @@ static esp_err_t nrf24_hw_start(void) {
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "NRF24 init sequence failed: %s", esp_err_to_name(err));
-        nrf24_hw_stop();
+        nrf24_hw_stop_locked();
+        nrf24_lab_bus_unlock();
         return err;
     }
 
@@ -425,31 +496,33 @@ static esp_err_t nrf24_hw_start(void) {
     err = nrf24_read_reg(NRF_REG_CONFIG, &cfg_val);
     if (err != ESP_OK || (cfg_val & 0x03) != 0x03) {
         ESP_LOGE(TAG, "NRF24 readback check failed: read 0x%02X (expected 0x03)", cfg_val);
-        nrf24_hw_stop();
+        nrf24_hw_stop_locked();
+        nrf24_lab_bus_unlock();
         return ESP_FAIL;
     }
 
     ets_delay_us(2000);
     gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 1);
+    nrf24_lab_bus_unlock();
     return ESP_OK;
 }
 
 static void nrf24_hw_stop(void) {
-    gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
-
-    if (s_spi_dev) {
-        spi_bus_remove_device(s_spi_dev);
-        s_spi_dev = NULL;
+    bool locked = nrf24_lab_bus_lock(500);
+    nrf24_hw_stop_locked();
+    if (locked) {
+        nrf24_lab_bus_unlock();
     }
-
-    if (s_spi_bus_initialized_by_us) {
-        spi_bus_free(s_spi_host);
-        s_spi_bus_initialized_by_us = false;
-    }
-
-    s_hw_ready = false;
 }
 #endif
+
+bool nrf24_analyzer_view_is_running(void) {
+#ifdef CONFIG_HAS_NRF24
+    return s_hw_active;
+#else
+    return false;
+#endif
+}
 
 static void nrf24_stream_rx_cb(uint8_t channel, const uint8_t *data, size_t length, void *user_data) {
     (void)channel;
@@ -1054,6 +1127,10 @@ static void nrf24_timer_cb(lv_timer_t *timer) {
     if (channels_per_tick < 1) channels_per_tick = 1;
     if (settle_us < 200) settle_us = 200;
 
+    if (!nrf24_lab_bus_lock(5)) {
+        return;
+    }
+
     for (int i = 0; i < channels_per_tick; ++i) {
         uint8_t ch = s_next_channel;
         s_next_channel = (uint8_t)((s_next_channel + 1) % NRF24_CHANNEL_COUNT);
@@ -1085,6 +1162,7 @@ static void nrf24_timer_cb(lv_timer_t *timer) {
             s_peaks[ch]--;
         }
     }
+    nrf24_lab_bus_unlock();
 
     s_tick_count++;
 

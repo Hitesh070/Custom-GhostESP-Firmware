@@ -4,6 +4,8 @@
 #ifdef CONFIG_HAS_NRF24
 
 #include "core/esp_comm_manager.h"
+#include "managers/views/nrf24_analyzer_view.h"
+#include "modules/nrf24_lab.h"
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
@@ -180,7 +182,37 @@ static esp_err_t nrf24_set_channel(uint8_t channel) {
     return err;
 }
 
+static void nrf24_hw_stop_locked(void) {
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
+
+    if (s_spi_dev) {
+        spi_bus_remove_device(s_spi_dev);
+        s_spi_dev = NULL;
+    }
+
+    if (s_spi_bus_initialized_by_us) {
+        spi_bus_free(s_spi_host);
+        s_spi_bus_initialized_by_us = false;
+    }
+
+    gpio_config_t cs_cfg = {
+        .pin_bit_mask = (1ULL << CONFIG_NRF24_CSN_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&cs_cfg);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_CSN_PIN, 1);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
+}
+
 static esp_err_t nrf24_hw_start(void) {
+    if (!nrf24_lab_bus_lock(500)) {
+        nrf24_set_last_error("spi2 bus busy");
+        return ESP_ERR_TIMEOUT;
+    }
+
     s_spi_host = nrf24_spi_host_from_config();
 
     ESP_LOGI(TAG,
@@ -192,6 +224,28 @@ static esp_err_t nrf24_hw_start(void) {
              CONFIG_NRF24_CSN_PIN,
              CONFIG_NRF24_CE_PIN);
 
+#ifdef CONFIG_HAS_NRF24_2
+    gpio_config_t rf2_cs_cfg = {
+        .pin_bit_mask = (1ULL << CONFIG_NRF24_2_CSN_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&rf2_cs_cfg);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_2_CSN_PIN, 1);
+
+    gpio_config_t rf2_ce_cfg = {
+        .pin_bit_mask = (1ULL << CONFIG_NRF24_2_CE_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&rf2_ce_cfg);
+    gpio_set_level((gpio_num_t)CONFIG_NRF24_2_CE_PIN, 0);
+#endif
+
     gpio_config_t io_cfg = {
         .pin_bit_mask = (1ULL << CONFIG_NRF24_CE_PIN),
         .mode = GPIO_MODE_OUTPUT,
@@ -202,6 +256,7 @@ static esp_err_t nrf24_hw_start(void) {
     esp_err_t err = gpio_config(&io_cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "CE gpio_config failed: %s", esp_err_to_name(err));
+        nrf24_lab_bus_unlock();
         return err;
     }
     gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
@@ -225,6 +280,7 @@ static esp_err_t nrf24_hw_start(void) {
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "spi_bus_initialize failed: %s", esp_err_to_name(err));
+        nrf24_lab_bus_unlock();
         return err;
     }
 
@@ -243,6 +299,7 @@ static esp_err_t nrf24_hw_start(void) {
             s_spi_bus_initialized_by_us = false;
         }
         s_spi_dev = NULL;
+        nrf24_lab_bus_unlock();
         return err;
     }
 
@@ -265,7 +322,8 @@ static esp_err_t nrf24_hw_start(void) {
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "NRF24 init sequence failed: %s", esp_err_to_name(err));
         nrf24_set_last_error("init sequence failed");
-        nrf24_hw_stop();
+        nrf24_hw_stop_locked();
+        nrf24_lab_bus_unlock();
         return err;
     }
 
@@ -274,26 +332,22 @@ static esp_err_t nrf24_hw_start(void) {
     if (err != ESP_OK || (cfg_val & 0x03) != 0x03) {
         ESP_LOGE(TAG, "NRF24 readback check failed: read 0x%02X (expected 0x03)", cfg_val);
         nrf24_set_last_error("hardware readback failed");
-        nrf24_hw_stop();
+        nrf24_hw_stop_locked();
+        nrf24_lab_bus_unlock();
         return ESP_FAIL;
     }
 
     ets_delay_us(2000);
     gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 1);
+    nrf24_lab_bus_unlock();
     return ESP_OK;
 }
 
 static void nrf24_hw_stop(void) {
-    gpio_set_level((gpio_num_t)CONFIG_NRF24_CE_PIN, 0);
-
-    if (s_spi_dev) {
-        spi_bus_remove_device(s_spi_dev);
-        s_spi_dev = NULL;
-    }
-
-    if (s_spi_bus_initialized_by_us) {
-        spi_bus_free(s_spi_host);
-        s_spi_bus_initialized_by_us = false;
+    bool locked = nrf24_lab_bus_lock(500);
+    nrf24_hw_stop_locked();
+    if (locked) {
+        nrf24_lab_bus_unlock();
     }
 }
 
@@ -350,34 +404,36 @@ static void nrf24_scan_task(void *arg) {
 
         uint8_t start_ch = s_next_channel;
 
-        for (int i = 0; i < channels_per_tick; ++i) {
-            uint8_t ch = s_next_channel;
-            s_next_channel = (uint8_t)((s_next_channel + 1) % NRF24_CHANNEL_COUNT);
+        if (nrf24_lab_bus_lock(20)) {
+            for (int i = 0; i < channels_per_tick; ++i) {
+                uint8_t ch = s_next_channel;
+                s_next_channel = (uint8_t)((s_next_channel + 1) % NRF24_CHANNEL_COUNT);
 
-            int hits = 0;
-            for (int s = 0; s < samples_per_channel; ++s) {
-                if (nrf24_set_channel(ch) != ESP_OK) {
-                    continue;
+                int hits = 0;
+                for (int s = 0; s < samples_per_channel; ++s) {
+                    if (nrf24_set_channel(ch) != ESP_OK) {
+                        continue;
+                    }
+
+                    ets_delay_us((uint32_t)settle_us);
+
+                    uint8_t rpd = 0;
+                    if (nrf24_read_reg(NRF_REG_RPD, &rpd) == ESP_OK && (rpd & 0x01)) {
+                        hits++;
+                    }
                 }
 
-                ets_delay_us((uint32_t)settle_us);
-
-                uint8_t rpd = 0;
-                if (nrf24_read_reg(NRF_REG_RPD, &rpd) == ESP_OK && (rpd & 0x01)) {
-                    hits++;
-                }
+                uint8_t raw_level = (uint8_t)((hits * 100) / samples_per_channel);
+                /* Heavier smoothing than a plain 3:1 EMA — RPD is a 1-bit carrier
+                 * detect, not analog RSSI, so raw_level is coarsely quantized and a
+                 * single noisy sample can otherwise swing the streamed value by 25%
+                 * in one chunk. The receive side applies no further smoothing, so
+                 * jitter here goes straight to the peer's graph unfiltered. */
+                s_levels[ch] = (uint8_t)((s_levels[ch] * 5 + raw_level) / 6);
             }
-
-            uint8_t raw_level = (uint8_t)((hits * 100) / samples_per_channel);
-            /* Heavier smoothing than a plain 3:1 EMA — RPD is a 1-bit carrier
-             * detect, not analog RSSI, so raw_level is coarsely quantized and a
-             * single noisy sample can otherwise swing the streamed value by 25%
-             * in one chunk. The receive side applies no further smoothing, so
-             * jitter here goes straight to the peer's graph unfiltered. */
-            s_levels[ch] = (uint8_t)((s_levels[ch] * 5 + raw_level) / 6);
+            nrf24_lab_bus_unlock();
+            nrf24_stream_chunk(s_next_channel, start_ch, (uint8_t)channels_per_tick);
         }
-
-        nrf24_stream_chunk(s_next_channel, start_ch, (uint8_t)channels_per_tick);
         vTaskDelay(pdMS_TO_TICKS(NRF24_TASK_SLEEP_MS));
     }
 
@@ -400,6 +456,14 @@ bool nrf24_remote_manager_start(bool stream_to_peer) {
         nrf24_set_last_error("none");
         return true;
     }
+
+    if (nrf24_analyzer_view_is_running()) {
+        nrf24_set_last_error("analyzer view active");
+        ESP_LOGW(TAG, "Cannot start remote NRF24 manager while LVGL analyzer view is active");
+        return false;
+    }
+
+    nrf24_lab_stop_all();
 
     if (!nrf24_validate_pin_config()) {
         return false;

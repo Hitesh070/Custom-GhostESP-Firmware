@@ -141,8 +141,8 @@ def test_database_wal_and_roundtrip(tmp_path):
 
 def test_pyside6_window_offscreen_smoke(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
     from app import GhostCommandCenterWindow
+    from PySide6.QtWidgets import QApplication
 
     qapp = QApplication.instance() or QApplication([])
     win = GhostCommandCenterWindow(db_path=str(tmp_path / "ui_test.db"))
@@ -212,7 +212,7 @@ def test_dsp_engine_and_fast_sweep():
 
     raw = [0] * 126
     raw[12] = 90
-    smoothed, ema = smooth_spectrum(raw, prev_ema=None, alpha=0.5, spatial_smooth=True)
+    smoothed, _ema = smooth_spectrum(raw, prev_ema=None, alpha=0.5, spatial_smooth=True)
     assert len(smoothed) == 126
     assert smoothed[12] > 30.0
     metrics = analyze_spectrum_metrics(smoothed)
@@ -266,8 +266,8 @@ def test_oui_dewhiten_pcap_and_alerts(tmp_path, monkeypatch):
     assert pcap_path.stat().st_size > 24
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
     from app import GhostCommandCenterWindow
+    from PySide6.QtWidgets import QApplication
 
     qapp = QApplication.instance() or QApplication([])
     win = GhostCommandCenterWindow(db_path=str(tmp_path / "p3_test.db"))
@@ -281,6 +281,130 @@ def test_oui_dewhiten_pcap_and_alerts(tmp_path, monkeypatch):
         assert win.wifi_table.item(0, 5).text() == "Espressif"
         assert win.foxhunt_bar.value() > 50
         assert win.timeline_table.rowCount() >= 1
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_classify_ism_interference_all_classes():
+    from dsp import classify_ism_interference
+
+    # 1. CLEAN
+    res_clean = classify_ism_interference([5] * 126)
+    assert res_clean["class"] == "CLEAN"
+    assert res_clean["active_channels"] == 0
+    assert res_clean["occupancy_pct"] == 0.0
+
+    # 2. WIFI_CONGESTION (Wi-Fi Ch 6 -> NRF24 ch 27..47 high)
+    wifi_bins = [2] * 126
+    for c in range(27, 48):
+        wifi_bins[c] = 65
+    res_wifi = classify_ism_interference(wifi_bins)
+    assert res_wifi["class"] == "WIFI_CONGESTION"
+    assert res_wifi["wifi_loads"][6] >= 60.0
+    assert res_wifi["best_wifi_ch"] in (1, 11)
+
+    # 3. BLE_BURST (BLE adv channels 37/38/39 = NRF24 ch 2, 26, 80)
+    ble_bins = [0] * 126
+    ble_bins[2] = 75
+    ble_bins[26] = 80
+    ble_bins[80] = 60
+    res_ble = classify_ism_interference(ble_bins)
+    assert res_ble["class"] == "BLE_BURST"
+    assert res_ble["ble_adv"] == {37: 75.0, 38: 80.0, 39: 60.0}
+
+    # 4. BROADBAND_INTERFERENCE
+    broad_bins = [55] * 126
+    res_broad = classify_ism_interference(broad_bins, peak_hold_126=[90] * 126)
+    assert res_broad["class"] == "BROADBAND_INTERFERENCE"
+    assert res_broad["active_channels"] == 126
+    assert res_broad["peak_hold_max"] == 90.0
+
+    # 5. NARROWBAND_CARRIER
+    narrow_bins = [0] * 126
+    narrow_bins[95] = 94
+    narrow_bins[96] = 72
+    res_narrow = classify_ism_interference(narrow_bins)
+    assert res_narrow["class"] == "NARROWBAND_CARRIER"
+    assert res_narrow["peak_ch"] == 95
+    assert res_narrow["peak_val"] == 94.0
+
+    # Short/malformed input safety
+    res_short = classify_ism_interference([10, 20])
+    assert res_short["class"] == "CLEAN"
+
+
+def test_parse_nrf24_detect_event():
+    parser = GhostTelemetryParser()
+    evs = parser.feed_line(
+        "[NRF24_DETECT] active=18 occ_pct=14 peak_ch=37 peak_pct=82 ble37=12 ble38=5 ble39=4 best_wifi=11 class=WIFI_CONGESTION"
+    )
+    assert len(evs) == 1
+    assert evs[0].kind == "nrf24_detect"
+    assert evs[0].data == {
+        "active": 18,
+        "occ_pct": 14,
+        "peak_ch": 37,
+        "peak_pct": 82,
+        "ble37": 12,
+        "ble38": 5,
+        "ble39": 4,
+        "best_wifi": 11,
+        "class": "WIFI_CONGESTION",
+    }
+
+
+def test_temp_json_normal_db_persistence_and_chronological_replay(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from app import GhostCommandCenterWindow
+    from PySide6.QtWidgets import QApplication
+
+    qapp = QApplication.instance() or QApplication([])
+    win = GhostCommandCenterWindow(db_path=str(tmp_path / "temp_replay.db"))
+    try:
+        samples = [41.0, 42.5, 44.0]
+        for val in samples:
+            win._on_serial_line_ui(
+                f'[TEMP_JSON] {{"temp_c":{val},"temp_f":{val * 1.8 + 32:.1f},'
+                '"min_c":40.0,"max_c":45.0,"avg_c":42.5,"valid":true,"samples":3,'
+                '"sram_free_kb":64,"psram_free_kb":7900}'
+            )
+        persisted = win.db.get_temp_samples(limit=10)
+        assert [round(float(r["temp_c"]), 1) for r in persisted] == samples
+
+        win.temp_points.clear()
+        win._replay_db_temp()
+        assert list(win.temp_points) == samples
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
+def test_nrf24_radio2_and_neither_radio_badge_isolation(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from app import GhostCommandCenterWindow
+    from PySide6.QtWidgets import QApplication
+
+    qapp = QApplication.instance() or QApplication([])
+    win = GhostCommandCenterWindow(db_path=str(tmp_path / "nrf_badges.db"))
+    try:
+        win._on_serial_line_ui("[NRF24_STATUS] r1=1 r2=0")
+        assert "CONNECTED" in win.nrf_badge.text()
+        assert win.nrf_badge.objectName() == "BadgeLive"
+        assert "DISCONNECTED" in win.nrf2_badge.text()
+        assert win.nrf2_badge.objectName() == "BadgeOffline"
+
+        # R2 unresponsive line must NOT clobber R1 CONNECTED badge
+        win._on_serial_line_ui("[RADIO 2] HARDWARE UNRESPONSIVE (CS=41)")
+        assert "CONNECTED" in win.nrf_badge.text()
+        assert win.nrf_badge.objectName() == "BadgeLive"
+        assert "DISCONNECTED" in win.nrf2_badge.text()
+        assert win.nrf2_badge.objectName() == "BadgeOffline"
+
+        # Neither radio line must mark BOTH R1 and R2 disconnected
+        win._on_serial_line_ui("Neither Radio #1 nor Radio #2 responded on SPI2.")
+        assert "DISCONNECTED" in win.nrf_badge.text()
+        assert "DISCONNECTED" in win.nrf2_badge.text()
     finally:
         win.close()
         qapp.processEvents()

@@ -11,7 +11,7 @@
 #include "core/esp_comm_manager.h"
 #include "managers/ap_manager.h"
 
-#define GLOG_BUF_SIZE 512
+#define GLOG_BUF_SIZE 640
 #define GLOG_DEFER_MAX 4
 
 static SemaphoreHandle_t s_glog_mutex;

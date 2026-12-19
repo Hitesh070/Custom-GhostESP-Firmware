@@ -36,3 +36,6 @@ local_builds
 venv
 desktop/*.db
 *.db
+desktop/dist/
+desktop/build_pyi/
+.codex-attachments/

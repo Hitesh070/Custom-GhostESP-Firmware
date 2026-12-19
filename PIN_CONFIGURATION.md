@@ -1,269 +1,156 @@
 # Exhaustive Pin Configuration & Hardware Allocation Specification
-## GhostESP God Mode V2 – 7Semi ESP32-S3-WROOM-1-N16R8 Authority
+## GhostESP God Mode V2: 7Semi ESP32-S3-WROOM-1-N16R8 Authority
 
-**Document Version:** 2.0.0  
+**Document Version:** 3.0.0  
 **Status:** Approved Pinout Authority  
-**Target Platform:** 7Semi ESP32-S3-WROOM-1-N16R8 (Dual USB-C, 16 MB Flash, 8 MB Octal PSRAM)  
-**Author:** ESP32 Hardware Engineering & Pinout Architect (Agent 2)  
-**Date:** November 24, 2026  
+**Target Platform:** 7Semi ESP32-S3-WROOM-1-N16R8 (Dual USB-C, 16 MB DIO Flash, 8 MB Octal PSRAM `AP_3v3`)  
+**Cross-References:** `include/hardware/board_config.h`, `sdkconfig`, `scripts/generate_pcb_layout.py`, [docs/PCB_6X4_LAYOUT_GUIDE.md](docs/PCB_6X4_LAYOUT_GUIDE.md)
 
 ---
 
 ## 1. Executive Summary
 
-This specification establishes the authoritative, conflict-free pin configuration and hardware allocation matrix for the **7Semi ESP32-S3-WROOM-1-N16R8** development board under **GhostESP God Mode V2**.
+This specification defines the conflict-free GPIO allocation and bus partition for the **7Semi ESP32-S3-WROOM-1-N16R8** running **GhostESP God Mode V2**. Every physical GPIO (GPIO 0 through GPIO 48) is assigned across active subsystems (`SPI2` Dual NRF24L01+PA+LNA, `UART1` u-blox NEO-6M GPS, `UART0` Console, `I2C0`, `RGB`) and verified future peripherals (2.8" `SPI3` ST7789 + XPT2046 Touch Display, 1-bit `SDMMC` MicroSD, `CC1101` SubGHz, `NFC` I2C0, `IR` TX/RX, and 5-button `TCA9535` I2C0).
 
-Every physical GPIO pin on the ESP32-S3 (GPIO 0 through GPIO 48) is audited, categorized, and assigned to dedicated hardware subsystems. Strict bus isolation is enforced across all communication channels to guarantee zero bus contention, deterministic execution, and complete protection of sensitive internal memory and communication buses.
+```text
+               7Semi ESP32-S3 PHYSICAL PINOUT & BUS PARTITION
+                              +---------------+
+          SDMMC D0 (IO4)     -| 1          22 |- GND
+          3.3V Logic Rail    -| 2          21 |- 5V (VIN: NRF24 #1/#2 + GPS)
+          TFT CS (IO5)       -| 3          20 |- GND
+          TFT DC (IO6)       -| 4          19 |- Future IR RX (IO46, Input-Only)
+          TFT RST (IO7)      -| 5          18 |- Strapping VDD_SPI (IO45)
+          SPI3 MOSI (IO15)   -| 6          17 |- NRF24 #1 CE (IO14)
+          SPI3 SCK (IO16)    -| 7          16 |- Shared SPI2 MISO (IO13)
+          CC1101 CSN (IO17)  -| 8          15 |- Shared SPI2 SCK (IO12)
+          GPS UART1 RX (IO18)-| 9          14 |- Shared SPI2 MOSI (IO11)
+          I2C0 SDA (IO8)     -| 10         13 |- NRF24 #1 CSN (IO10)
+          NFC IRQ / Strap(3) -| 11         12 |- I2C0 SCL (IO9)
+                              +---------------+
+                                LEFT HEADER
 
-```
-                  7Semi ESP32-S3 PHYSICAL PINOUT & BUS PARTITION
-                                 +---------------+
-                      5V (VIN) --| 1          22 |-- GND
-                          3.3V --| 2          21 |-- 5V (VIN / NRF24 VCC)
-              Display CS (IO5) --| 3          20 |-- NRF24 CE (IO14)
-              Display DC (IO6) --| 4          19 |-- NRF24 MISO (IO13)
-             Display RST (IO7) --| 5          18 |-- NRF24 SCK (IO12)
-            Display MOSI (IO15)--| 6          17 |-- NRF24 MOSI (IO11)
-             Display SCK (IO16)--| 7          16 |-- NRF24 CSN (IO10)
-                UART2 TX (IO17)--| 8          15 |-- I2C SCL (IO9)
-                UART2 RX (IO18)--| 9          14 |-- Strapping (IO3)
-                 I2C SDA (IO8) --| 10         13 |-- Available / SD CS (IO4)
-                        ...    --| 11         12 |-- ...
-                                 +---------------+
-                                   LEFT HEADER
-                                 +---------------+
-                  SDMMC CLK (IO1)--| 1          16 |-- GND
-                  SDMMC CMD (IO2)--| 2          15 |-- 3.3V
-                     JTAG (IO42) --| 3          14 |-- ...
-                     JTAG (IO41) --| 4          13 |-- ...
-                     JTAG (IO40) --| 5          12 |-- ...
-                     JTAG (IO39) --| 6          11 |-- ...
-             FORBIDDEN PSRAM(IO38)-| 7          10 |-- ...
-                RTC_INT / Aux(IO21)-| 8          9 |-- Aux / SD MISO (IO47)
-                                 +---------------+
-                                  RIGHT HEADER
+                              +---------------+
+          SDMMC CLK (IO1)    -| 1          16 |- GND
+          SDMMC CMD (IO2)    -| 2          15 |- GND
+          NRF24 #2 CE (IO42) -| 3          14 |- 3.3V Logic Rail
+          NRF24 #2 CSN (IO41)-| 4          13 |- Onboard WS2812B RGB (IO48)
+          Touch IRQ (IO40)   -| 5          12 |- BOOT Button (IO0)
+          Touch MISO (IO39)  -| 6          11 |- Console UART0 RX (IO44)
+          FORBIDDEN PSRAM(38)-| 7          10 |- Console UART0 TX (IO43)
+          Touch CS (IO21)    -| 8           9 |- SDMMC CD / CC1101 GDO0 (IO47)
+                              +---------------+
+                                RIGHT HEADER
 ```
 
 ---
 
-## 2. Exhaustive Pin Allocation Matrix (GPIO 0 – GPIO 48)
+## 2. Exhaustive GPIO Allocation Matrix (GPIO 0 to GPIO 48)
 
-The table below catalogs all 49 GPIO channels on the ESP32-S3 silicon, cross-referenced with the 7Semi development board breakout headers, physical direction, constraints, and assigned God Mode V2 functions:
-
-| GPIO | Physical Location | Primary God Mode V2 Function | Direction | Silicon / Electrical Constraints | Allocation State |
-| :---: | :--- | :--- | :---: | :--- | :---: |
-| **0** | Onboard Button / Left Pin | **BOOT Mode / User Button** | Input | Strapping pin. High for SPI boot; Low for ROM download. Weak internal pull-up. | **System Locked** |
-| **1** | Right Header (Pin 1) | **SD Card CLK (SDMMC / SPI)** | Output | Free general GPIO. ADC1_CH0 / Touch 1. High-speed clock line. | **Reserved (SD Card)** |
-| **2** | Right Header (Pin 2) | **SD Card CMD / MOSI** | Bi-dir / Out | Free general GPIO. ADC1_CH1 / Touch 2. Strapping pin on select packages. | **Reserved (SD Card)** |
-| **3** | Left Header (Pin 10) | **Strapping / Aux Input** | Input | Strapping pin (JTAG / VDD_SPI). Avoid pulling low at boot. | **Caution / Strapping** |
-| **4** | Left Header (Pin 1) | **SD Card CS / SDMMC D0** | Output / Bi-dir | Free general GPIO. ADC1_CH3 / Touch 4. Ideal Chip Select line. | **Reserved (SD Card)** |
-| **5** | Left Header (Pin 3) | **ST7735S Display CS** | Output | Dedicated to `SPI3_HOST` display chip select. Active Low. | **Dedicated (Display)** |
-| **6** | Left Header (Pin 4) | **ST7735S Display DC / A0** | Output | Dedicated to `SPI3_HOST` Data/Command toggle line. | **Dedicated (Display)** |
-| **7** | Left Header (Pin 5) | **ST7735S Display Reset (RST)** | Output | Dedicated to ST7735S hardware reset line. Active Low. | **Dedicated (Display)** |
-| **8** | Left Header (Pin 9) | **Primary I2C SDA** | Bi-dir (OD) | Open-drain. Requires external 4.7 kΩ pull-up to 3.3V. | **Dedicated (I2C0)** |
-| **9** | Left Header (Pin 11) | **Primary I2C SCL** | Output (OD) | Open-drain. Requires external 4.7 kΩ pull-up to 3.3V. Up to 400 kHz. | **Dedicated (I2C0)** |
-| **10** | Left Header (Pin 16) | **NRF24L01+ CSN (Chip Select)** | Output | Dedicated to `SPI2_HOST` NRF24 SPI Chip Select. Active Low. | **Dedicated (NRF24)** |
-| **11** | Left Header (Pin 17) | **NRF24L01+ MOSI** | Output | Dedicated to `SPI2_HOST` master out data line. 8 MHz clock. | **Dedicated (NRF24)** |
-| **12** | Left Header (Pin 18) | **NRF24L01+ SCK** | Output | Dedicated to `SPI2_HOST` master clock line. | **Dedicated (NRF24)** |
-| **13** | Left Header (Pin 19) | **NRF24L01+ MISO** | Input | Dedicated to `SPI2_HOST` master in data line. | **Dedicated (NRF24)** |
-| **14** | Left Header (Pin 20) | **NRF24L01+ CE (Chip Enable)** | Output | Dedicated to NRF24 RX/TX state toggle. Asserted during dwell. | **Dedicated (NRF24)** |
-| **15** | Left Header (Pin 6) | **ST7735S Display MOSI / SDA** | Output | Dedicated to `SPI3_HOST` display serial data in. | **Dedicated (Display)** |
-| **16** | Left Header (Pin 7) | **ST7735S Display SCK / SCL** | Output | Dedicated to `SPI3_HOST` display clock line (20–40 MHz). | **Dedicated (Display)** |
-| **17** | Left Header (Pin 8) | **UART2 TX** | Output | Auxiliary serial telemetry / expansion transmit line. | **Dedicated (UART2)** |
-| **18** | Left Header (Pin 9) | **UART2 RX** | Input | Auxiliary serial telemetry / expansion receive line. | **Dedicated (UART2)** |
-| **19** | Onboard Primary USB-C | **Native USB D-** | Bi-dir | **RESTRICTED:** Hardwired to Native USB-OTG PHY. Never reassign! | **System Locked (USB)** |
-| **20** | Onboard Primary USB-C | **Native USB D+** | Bi-dir | **RESTRICTED:** Hardwired to Native USB-OTG PHY. Never reassign! | **System Locked (USB)** |
-| **21** | Right Header (Pin 8) | **RTC_INT / Aux Interrupt** | Input | External RTC interrupt / general-purpose wake-up pin. | **Available / Aux** |
-| **22–25** | Unrouted on Module | *Not Connected* | N/A | Not bonded or unrouted on ESP32-S3-WROOM-1 QFN56 package. | **Unbonded** |
-| **26** | Internal Module | *Not Connected* | N/A | Reserved internal line. | **Unbonded** |
-| **27–32** | Internal Flash Bus | **16 MB SPI Flash (`DIO`)** | Bi-dir | **RESTRICTED:** Hardwired to 16 MB NOR Flash memory die. | **System Locked (Flash)**|
-| **33–37** | Internal PSRAM Bus | **8 MB Octal PSRAM Bus** | Bi-dir | **STRICTLY FORBIDDEN:** High-speed 80 MHz DDR Octal PSRAM data bus. | **System Locked (PSRAM)**|
-| **38** | Right Header (Pin 7) | **Octal PSRAM Bus Tap** | Bi-dir | **STRICTLY FORBIDDEN:** Electrically tied to internal PSRAM DQS/CLK. | **FORBIDDEN (PSRAM)** |
-| **39** | Right Header (Pin 6) | **JTAG MTCK / Aux GPIO** | Input | Hardware JTAG Clock line. Free for GPIO if JTAG disabled. | **JTAG / Aux** |
-| **40** | Right Header (Pin 5) | **JTAG MTDO / Aux GPIO** | Output | Hardware JTAG Data Output line. Free for GPIO if JTAG disabled. | **JTAG / Aux** |
-| **41** | Right Header (Pin 4) | **JTAG MTDI / Aux GPIO** | Input | Hardware JTAG Data Input line. Free for GPIO if JTAG disabled. | **JTAG / Aux** |
-| **42** | Right Header (Pin 3) | **JTAG MTMS / Aux GPIO** | Input | Hardware JTAG Mode Select line. Free for GPIO if JTAG disabled. | **JTAG / Aux** |
-| **43** | Onboard CP210x / Header | **UART0 / UART1 TX** | Output | Default hardware serial console (COM6) / auxiliary telemetry. | **Dedicated (UART1)** |
-| **44** | Onboard CP210x / Header | **UART0 / UART1 RX** | Input | Default hardware serial console (COM6) / auxiliary telemetry. | **Dedicated (UART1)** |
-| **45** | Left Header (Near Bottom)| **Strapping (VDD_SPI)** | Input | Strapping pin. Configures internal SPI voltage. Must remain High at boot. | **Caution / Strapping** |
-| **46** | Left Header (Near Bottom)| **Strapping / Input-Only** | **Input Only** | **SILICON RESTRICTION: INPUT-ONLY PIN.** Has no output driver circuitry. | **Input Only** |
-| **47** | Right Header (Pin 9) | **Aux GPIO / SD MISO / CD** | Input / Bi-dir | Free general GPIO. Ideal MISO or Card Detect line for SD Card. | **Available / Aux** |
-| **48** | Onboard NeoPixel LED | **WS2812B RGB Data Line** | Output | Driven by RMT peripheral @ 800 kHz. Built-in surface mount LED. | **Dedicated (RGB)** |
+| GPIO | Physical Header Location | Assigned Function | Direction | Constraints / Notes | State |
+|---:|---|---|---|---|---|
+| **0** | Right Pin 12 / BOOT Button | BOOT Mode / Strapping | Input | High = SPI boot; Low = ROM download. | System Locked |
+| **1** | Right Pin 1 | SD Card `SDMMC CLK` (`CONFIG_SD_MMC_CLK=1`) | Output | Free if MicroSD shares `SPI3` (frees IO1 for IR TX). | Reserved (SD) |
+| **2** | Right Pin 2 | SD Card `SDMMC CMD` (`CONFIG_SD_MMC_CMD=2`) | Bi-dir | Requires 10 kOhm pull-up to 3.3V in SDMMC mode. | Reserved (SD) |
+| **3** | Left Pin 11 | Future NFC IRQ / JTAG Strapping | Input | Avoid pulling low at boot; safe for active-high/OD IRQ. | Reserved (NFC) |
+| **4** | Left Pin 1 | SD Card `SDMMC D0` (`CONFIG_SD_MMC_D0=4`) / Shared SPI3 CS | Bi-dir / Out | Requires 10 kOhm pull-up to 3.3V in SDMMC mode. | Reserved (SD) |
+| **5** | Left Pin 3 | 2.8" ST7789 Display CS (`CONFIG_LV_DISP_SPI_CS=5`) | Output | Dedicated `SPI3_HOST` TFT chip select (Active Low). | Reserved (Display) |
+| **6** | Left Pin 4 | 2.8" ST7789 Display DC (`CONFIG_LV_DISP_PIN_DC=6`) | Output | Dedicated `SPI3_HOST` Data/Command line. | Reserved (Display) |
+| **7** | Left Pin 5 | 2.8" ST7789 Display RST (`CONFIG_LV_DISP_PIN_RST=7`) | Output | Dedicated `SPI3_HOST` hardware reset (Active Low). | Reserved (Display) |
+| **8** | Left Pin 10 | Primary `I2C0` SDA (`BOARD_PIN_I2C_SDA=8`) | Bi-dir (OD) | Shared bus (4.7 kOhm pull-up): NFC, TCA9535, RTC. | Dedicated (I2C0) |
+| **9** | Left Pin 12 | Primary `I2C0` SCL (`BOARD_PIN_I2C_SCL=9`) | Output (OD) | Shared bus (4.7 kOhm pull-up) @ 400 kHz. | Dedicated (I2C0) |
+| **10** | Left Pin 13 | NRF24 #1 CSN (`CONFIG_NRF24_CSN_PIN=10`) | Output | Active-low `SPI2_HOST` CSN; driven HIGH when idle. | Dedicated (NRF24 #1) |
+| **11** | Left Pin 14 | Shared `SPI2` MOSI (`CONFIG_NRF24_SPI_MOSI_PIN=11`) | Output | Shared RF bus: NRF24 #1 + NRF24 #2 + future CC1101. | Shared RF (`SPI2`) |
+| **12** | Left Pin 15 | Shared `SPI2` SCK (`CONFIG_NRF24_SPI_SCK_PIN=12`) | Output | Shared RF bus @ 8 MHz. | Shared RF (`SPI2`) |
+| **13** | Left Pin 16 | Shared `SPI2` MISO (`CONFIG_NRF24_SPI_MISO_PIN=13`) | Input | Shared RF bus: NRF24 #1 + NRF24 #2 + future CC1101. | Shared RF (`SPI2`) |
+| **14** | Left Pin 17 | NRF24 #1 CE (`CONFIG_NRF24_CE_PIN=14`) | Output | RX/TX dwell enable for Radio #1; driven LOW when idle. | Dedicated (NRF24 #1) |
+| **15** | Left Pin 6 | Shared `SPI3` MOSI (`CONFIG_LV_DISP_SPI_MOSI=15`) | Output | Shared by ST7789 TFT + XPT2046 Touch (+ optional SD). | Reserved (`SPI3`) |
+| **16** | Left Pin 7 | Shared `SPI3` SCK (`CONFIG_LV_DISP_SPI_CLK=16`) | Output | Shared by ST7789 TFT + XPT2046 Touch (+ optional SD). | Reserved (`SPI3`) |
+| **17** | Left Pin 8 | UART2 TX / Future CC1101 CSN / Optional IR TX | Output | Multi-purpose expansion output; available for CC1101 CSN. | Reserved (CC1101/Aux) |
+| **18** | **Left Pin 9** | **u-blox NEO-6M GPS RX (`CONFIG_GPS_UART_RX_PIN=18`)** | **Input** | **`UART_NUM_1` RX @ 9600 bps; keeps UART0 (`43/44`) free.** | **Dedicated (GPS RX)** |
+| **19** | Onboard USB-C OTG | Native USB D- (`BOARD_PIN_USB_DM=19`) | Bi-dir | USB-Serial-JTAG & TinyUSB PHY. Never reassign. | Silicon Locked |
+| **20** | Onboard USB-C OTG | Native USB D+ (`BOARD_PIN_USB_DP=20`) | Bi-dir | USB-Serial-JTAG & TinyUSB PHY. Never reassign. | Silicon Locked |
+| **21** | Right Pin 8 | XPT2046 Touch CS (`CONFIG_LV_TOUCH_SPI_CS=21`) | Output | Configured in `sdkconfig` on `SPI3_HOST`. | Reserved (Touch) |
+| **22 to 25** | Unrouted | Not bonded on QFN56 | N/A | Does not exist physically on ESP32-S3-WROOM-1. | Unbonded |
+| **26** | Internal | PSRAM CS (`CONFIG_DEFAULT_PSRAM_CS_IO`) | N/A | Internal memory control only. | Silicon Locked |
+| **27 to 32** | Internal Flash | 16 MB SPI Flash (`DIO @ 80 MHz`) | Bi-dir | Internal XIP Flash bus (`CLK=30`). | Silicon Locked |
+| **33 to 37** | Internal PSRAM | 8 MB Octal PSRAM (`AP_3v3`) | Bi-dir | High-speed 80 MHz DDR Octal PSRAM bus. | Strictly Forbidden |
+| **38** | **Right Pin 7** | **Octal PSRAM Bus Tap** | **Bi-dir** | **STRICTLY FORBIDDEN: touching GPIO 38 panics CPU.** | **FORBIDDEN (PSRAM)** |
+| **39** | Right Pin 6 | XPT2046 Touch MISO (`CONFIG_LV_TOUCH_SPI_MISO=39`) | Input | Configured in `sdkconfig` on `SPI3_HOST`. | Reserved (Touch) |
+| **40** | Right Pin 5 | XPT2046 Touch IRQ (`CONFIG_LV_TOUCH_PIN_IRQ=40`) | Input | Configured in `sdkconfig` for touch pressure detect. | Reserved (Touch) |
+| **41** | **Right Pin 4** | **NRF24 #2 CSN (`CONFIG_NRF24_2_CSN_PIN=41`)** | **Output** | **Dedicated `SPI2_HOST` CSN for Radio #2; pulled HIGH idle.** | **Dedicated (NRF24 #2)** |
+| **42** | **Right Pin 3** | **NRF24 #2 CE (`CONFIG_NRF24_2_CE_PIN=42`)** | **Output** | **Dedicated CE for Radio #2; driven LOW idle.** | **Dedicated (NRF24 #2)** |
+| **43** | Right Pin 10 / USB-UART | Console UART0 TX | Output | Hardware serial console TX (`USB-UART` bridge). | Dedicated (UART0) |
+| **44** | Right Pin 11 / USB-UART | Console UART0 RX | Input | Hardware serial console RX (NEVER wire GPS here). | Dedicated (UART0) |
+| **45** | Left Pin 18 | Strapping (`VDD_SPI`) | Input | Must stay HIGH at boot; never attach pull-down loads. | Caution / Strapping |
+| **46** | Left Pin 19 | Input-Only Silicon / Future IR RX | Input Only | No output driver on silicon; ideal for TSOP38238 IR RX. | Reserved (IR RX) |
+| **47** | Right Pin 9 | SDMMC CD / Shared SPI3 MISO / Future CC1101 GDO0 | Bi-dir / In | Optional SD Card Detect or CC1101 GDO0. | Reserved (SD/CC1101) |
+| **48** | Onboard NeoPixel | WS2812B RGB Data (`CONFIG_LED_DATA_PIN=48`) | Output | Driven by RMT peripheral @ 800 kHz. | Dedicated (RGB) |
 
 ---
 
-## 3. Peripheral Conflict & Bus Isolation Analysis
+## 3. Active Peripheral Wiring & Bus Isolation
 
-### 3.1 Dual-SPI Bus Isolation (`SPI2_HOST` vs `SPI3_HOST`)
+### 3.1 Dual-NRF24L01+PA+LNA on Shared `SPI2_HOST`
 
-GhostESP God Mode V2 implements strict physical and logical controller separation for its two high-bandwidth SPI peripherals:
+Both radios share the `SPI2_HOST` data/clock lines (`MOSI=11`, `SCK=12`, `MISO=13` @ 8 MHz) under `nrf24_lab_bus_lock()` mutex protection, with independent `CSN` and `CE` pins and `board_idle_nrf24_pins()` idle discipline (`CSN` HIGH, `CE` LOW). Both modules **must** be powered via 5V AMS1117 socket adapters fed from `5V (VIN)` with `100 uF` + `0.1 uF` decoupling capacitors.
 
-```mermaid
-graph LR
-    subgraph S3_Core ["ESP32-S3 Silicon Core"]
-        DMA2["SPI2 Hardware Controller (FSPI)<br>Independent DMA Channel 1"]
-        DMA3["SPI3 Hardware Controller (HSPI)<br>Independent DMA Channel 2"]
-    end
+| Adapter Pin | Signal | NRF24 #1 (GPIO / Header) | NRF24 #2 (GPIO / Header) | Notes |
+|---:|---|---|---|---|
+| 1 | `GND` | `GND` (Left 20/22) | `GND` (Left 20/22 or Right 15/16) | Common Ground |
+| 2 | `VCC (5V)` | `5V (VIN)` (Left 21) | `5V (VIN)` (Left 21) | Mandatory 5V adapter input; add 100 uF + 0.1 uF caps |
+| 3 | `CE` | `GPIO 14` (Left 17) | **`GPIO 42`** (Right 3) | `CONFIG_NRF24_CE_PIN=14`, `CONFIG_NRF24_2_CE_PIN=42` |
+| 4 | `CSN` | `GPIO 10` (Left 13) | **`GPIO 41`** (Right 4) | `CONFIG_NRF24_CSN_PIN=10`, `CONFIG_NRF24_2_CSN_PIN=41` |
+| 5 | `SCK` | `GPIO 12` (Left 15) | `GPIO 12` (Left 15) | Shared `SPI2_HOST` SCK |
+| 6 | `MOSI` | `GPIO 11` (Left 14) | `GPIO 11` (Left 14) | Shared `SPI2_HOST` MOSI |
+| 7 | `MISO` | `GPIO 13` (Left 16) | `GPIO 13` (Left 16) | Shared `SPI2_HOST` MISO |
+| 8 | `IRQ` | `NC` | `NC` | Unused (`GPIO_NUM_NC`); polled over SPI |
 
-    subgraph RF_Domain ["RF Analysis Domain (Core 0)"]
-        NRF_TASK["nrf24_sweep_task<br>(126-Channel Continuous Sweep)"]
-        NRF_HW["NRF24L01+PA+LNA<br>CS:10, MOSI:11, SCK:12, MISO:13, CE:14"]
-    end
+### 3.2 u-blox NEO-6M GPS Integration (`GPIO 18`)
 
-    subgraph UI_Domain ["Display Presentation Domain (Core 1)"]
-        LVGL_TASK["lvgl_task<br>(25-30 FPS UI Render Loop)"]
-        DISP_HW["ST7735S 128x160 TFT<br>CS:5, DC:6, RST:7, MOSI:15, SCK:16"]
-    end
+Previous `sdkconfig` defaults set `CONFIG_GPS_UART_RX_PIN=44`, colliding with Console UART0 RX (`GPIO 44`). GhostESP moves GPS RX to **`GPIO 18`** (`CONFIG_GPS_UART_RX_PIN=18`, `CONFIG_GPS_UART_BAUD_RATE=9600`, `CONFIG_HAS_GPS=y`), keeping Console UART0 (`43/44`) completely isolated. When no GPS module is connected, `selftest` reports `HW REQUIRED` without failing boot or blocking peripherals.
 
-    NRF_TASK --> DMA2
-    DMA2 --> NRF_HW
-    LVGL_TASK --> DMA3
-    DMA3 --> DISP_HW
-```
+| NEO-6M Pin | Signal | ESP32-S3 Pin / Rail | 7Semi Header | Notes |
+|---:|---|---|---|---|
+| 1 | `VCC` | `5V (VIN)` (or `3.3V` for bare module) | Left Pin 21 (`5V`) | Standard GY-GPS6MV2 uses an onboard 3.3V LDO (`3.3V` to `5V` VIN, `3.3V` CMOS TX) |
+| 2 | `GND` | `GND` | Left Pin 20/22 | Common Ground |
+| 3 | `TX` (GPS Out) | **`GPIO 18`** (`BOARD_PIN_GPS_RX`) | **Left Pin 9** | `UART_NUM_1` RX @ 9600 bps NMEA (3.3V logic, no level shifter required) |
+| 4 | `RX` (GPS In) | `NC` | Unconnected | `MicroNMEA.c` is RX-only (`UART_PIN_NO_CHANGE` TX) |
 
-- **Conflict Analysis in Legacy Shared SPI:**
-  When NRF24 and the display share a single SPI bus, the NRF24 spectrum analyzer (which sweeps 126 channels with 250 µs dwell times) repeatedly locks the SPI bus mutex. During LVGL full-screen or dirty-rectangle flushes (transferring up to 40,960 bytes per frame), the NRF24 sweep task stalls, resulting in severe packet loss and jerky UI animations.
-- **God Mode V2 Resolution:**
-  - `SPI2_HOST` operates at 8 MHz dedicated to NRF24.
-  - `SPI3_HOST` operates at 20–40 MHz dedicated to the ST7735S display.
-  - Both buses utilize independent hardware FIFO buffers and DMA channels, completely eliminating mutex contention and cross-task jitter.
+### 3.3 Dual-SPI Bus Separation (`SPI2_HOST` vs `SPI3_HOST`)
 
-### 3.2 Native USB Integrity Protection (GPIO 19 & GPIO 20)
-- **Constraint:** GPIO 19 and GPIO 20 connect directly to the USB-OTG full-speed PHY for the Primary USB-C connector.
-- **Risk:** In many legacy ESP32-S2/S3 projects, GPIO 19 and 20 are mistakenly assigned to I2C (`SDA`/`SCL`) or SD Card (`MISO`). If software reconfigures GPIO 19/20 as general-purpose output pins:
-  1. The USB D+/D- differential voltage balance is destroyed.
-  2. The host PC issues an immediate USB bus reset and drops `COM5`.
-  3. Firmware flashing and serial CLI access are lost until manual BOOT-strap recovery.
-  4. TinyUSB BadUSB keyboard/mouse injection cannot initialize.
-- **Enforcement:** In God Mode V2, the board registry (`board_config.c`) hard-locks GPIO 19 and 20 with `PIN_FLAG_USB_DEDICATED | PIN_FLAG_LOCKED`. Any runtime call attempting to register or reassign these pins returns `ESP_ERR_NOT_SUPPORTED` and emits a critical error log.
-
-### 3.3 Octal PSRAM Bus Preservation (GPIO 33 – GPIO 38)
-- **Constraint:** The ESP32-S3-WROOM-1-N16R8 integrates an 8 MB Octal PSRAM die running at 80 MHz Double Data Rate (DDR). The memory interface uses an 8-bit wide data bus (D0–D7) plus differential clock and data strobe lines mapped to GPIO 33, 34, 35, 36, 37, and 38.
-- **Hazard:** GPIO 38 is physically broken out to Pin 7 of the right header on the 7Semi board. Users may assume it is a free GPIO.
-- **Impact:** Driving GPIO 38 high or low corrupts the active PSRAM clock/data line. Because FreeRTOS heap allocations, LVGL framebuffers, and packet sniffer pools reside in PSRAM, the very next memory read triggers a fatal exception:
-  `Guru Meditation Error: Core 0 panic'ed (StoreProhibited)`
-- **Enforcement:** The registry marks GPIO 33–38 as `PIN_FLAG_PSRAM_BUS | PIN_FLAG_LOCKED`. Any attempt to configure GPIO 38 is rejected at runtime.
+- **`SPI2_HOST` (FSPI, 8 MHz):** Dedicated exclusively to RF transceivers (`NRF24 #1`, `NRF24 #2`, and future `CC1101`).
+- **`SPI3_HOST` (HSPI, 20 MHz):** Dedicated exclusively to the 2.8" `ST7789` TFT (`240x320`) and `XPT2046` Touch controller (`5, 6, 7, 15, 16, 21, 39, 40`).
+- **Isolation Benefit:** High-speed display frame flushes and RF 126-channel sweeps execute on separate hardware SPI controllers and DMA channels with zero bus contention.
 
 ---
 
-## 4. Hardware Restriction & Safety Matrix
+## 4. Silicon Restriction & Safety Matrix
 
-| Restriction Category | Affected GPIO Pins | Silicon / Hardware Cause | Permitted Usage | Strictly Forbidden Usage |
-| :--- | :--- | :--- | :--- | :--- |
-| **Octal PSRAM Bus** | **GPIO 33, 34, 35, 36, 37, 38** | High-speed 80 MHz DDR Octal PSRAM interface. | Internal memory operations only. | Any GPIO output, input, pull-up, or external wire connection. |
-| **Native USB Bus** | **GPIO 19 (D-), GPIO 20 (D+)** | Internal USB-OTG transceiver differential pair. | USB CDC serial console, BadUSB HID emulation, JTAG. | I2C, SPI, UART, or general-purpose GPIO toggling. |
-| **Input-Only Silicon** | **GPIO 46** | ESP32-S3 silicon lacks output driver transistors on IO46. | Digital input, button, external pulse counter. | `gpio_set_direction(GPIO_NUM_46, GPIO_MODE_OUTPUT)`. |
-| **Strapping & Boot Pins** | **GPIO 0, GPIO 3, GPIO 45, GPIO 46** | Sampled by bootloader ROM at power-up to determine boot mode and LDO voltage. | Normal operation after boot completes. GPIO 0 used as BOOT button. | Pulling GPIO 0 Low at boot (forces download mode); pulling GPIO 45 Low at boot (forces 1.8V flash LDO). |
-| **Internal Flash Memory** | **GPIO 27, 28, 29, 30, 31, 32** | Hardwired to internal 16 MB NOR Flash die. | Internal XIP program code execution. | Any external connection or software reconfiguration. |
-| **Hardware JTAG Debug** | **GPIO 39 (MTCK), 40 (MTDO), 41 (MTDI), 42 (MTMS)** | Dedicated to on-chip JTAG hardware TAP controller. | In-circuit debugging via external JTAG probe. | High-frequency switching when hardware JTAG is active. |
-
----
-
-## 5. Conflict-Free SD Card Mapping (Planned for Future Soldering)
-
-For future hardware expansion requiring removable FAT32 / exFAT micro-SD storage (for PCAP packet logging, wardrive CSV export, and DuckyScript payloads), an exhaustive analysis of the remaining breakout pins was performed.
-
-### 5.1 Free Pin Inventory & Evaluation
-After allocating Primary I2C (8, 9), NRF24 SPI2 (10–14), ST7735S SPI3 (5, 6, 7, 15, 16), UART2 (17, 18), and locking restricted pins, the following physical header pins remain completely unassigned:
-
-| Free GPIO Pin | Header Location | Capabilities | Best Suited SD Function |
-| :---: | :--- | :--- | :--- |
-| **GPIO 4** | Left Header (Pin 1) | High-speed I/O, ADC1_CH3, Touch 4 | **SD Chip Select (CS) / SDMMC D0** |
-| **GPIO 1** | Right Header (Pin 1) | High-speed I/O, ADC1_CH0, Touch 1 | **SD Clock (CLK) / SDMMC CLK** |
-| **GPIO 2** | Right Header (Pin 2) | High-speed I/O, ADC1_CH1, Touch 2 | **SD Data Out (MOSI) / SDMMC CMD** |
-| **GPIO 47** | Right Header (Pin 9) | General I/O, High-drive capability | **SD Data In (MISO) / SDMMC Card Detect** |
-| **GPIO 21** | Right Header (Pin 8) | General I/O, RTC Interrupt | **Auxiliary Interrupt / Card Detect (CD)** |
+| Restriction Category | Affected GPIOs | Hardware Cause | Permitted Usage | Forbidden Usage |
+|---|---|---|---|---|
+| **Octal PSRAM Bus** | **GPIO 33 to 38** | 80 MHz DDR Octal PSRAM (`AP_3v3`) | Internal PSRAM only. | Any external wire, pull-up, or solder joint (especially **GPIO 38**, Right Pin 7). |
+| **Native USB PHY** | **GPIO 19 (D-), 20 (D+)** | Internal USB-OTG differential pair | USB CDC, BadUSB HID, USB-JTAG. | GPIO, I2C, SPI, or UART reassignment. |
+| **Console UART0** | **GPIO 43 (TX), 44 (RX)** | USB-UART serial bridge | Firmware flashing and serial CLI. | Wiring GPS or auxiliary UART devices. |
+| **Internal SPI Flash** | **GPIO 27 to 32** | 16 MB DIO NOR Flash die | Internal XIP code/data execution. | External connections or GPIO configuration. |
+| **Input-Only Silicon** | **GPIO 46** | Lacks output driver transistors | Digital input (e.g., TSOP38238 IR RX). | Configuring as `GPIO_MODE_OUTPUT`. |
+| **Strapping Pins** | **GPIO 0, 3, 45, 46** | Sampled at boot by ROM | Normal I/O after boot completes. | Pulling `GPIO 0` LOW (forces download mode) or `GPIO 45` LOW (selects 1.8V flash) at reset. |
 
 ---
 
-### 5.2 Recommended Operating Modes
+## 5. Future Peripheral Budget (Verified Conflict-Free)
 
-#### Mode 1: Dedicated 1-Bit SDMMC Mode (RECOMMENDED ARCHITECTURE)
-The ESP32-S3 integrates a dedicated hardware **SDMMC Host Controller** capable of operating in 1-bit or 4-bit bus widths. In ESP-IDF v6, any GPIO pin can be routed to the SDMMC controller via the GPIO matrix.
-
-```
- +-------------------------+                  +-------------------------+
- |   7Semi ESP32-S3 MCU    |                  |   MicroSD Socket Breakout|
- |                         |                  |                         |
- |  GPIO 1 (SDMMC CLK) ----+------------------> CLK (Pin 5)             |
- |  GPIO 2 (SDMMC CMD) <---+------------------> CMD (Pin 3) (10k Pullup) |
- |  GPIO 4 (SDMMC D0)  <---+------------------> DAT0 (Pin 7) (10k Pullup)|
- |  GPIO 47 (Optional) <---+------------------> CD / DETECT             |
- |                         |                  |                         |
- |  3.3V ------------------+------------------> VCC (Pin 4)             |
- |  GND -------------------+------------------> GND (Pin 6)             |
- +-------------------------+                  +-------------------------+
-```
-
-- **CLK:** GPIO 1 (Right Header, Pin 1)
-- **CMD:** GPIO 2 (Right Header, Pin 2) — Requires 10 kΩ pull-up to 3.3V
-- **D0:** GPIO 4 (Left Header, Pin 1) — Requires 10 kΩ pull-up to 3.3V
-- **CD (Card Detect):** GPIO 47 (Right Header, Pin 9, Optional)
-- **Advantages:**
-  1. Operates up to **40 MHz**, delivering 4× to 8× the read/write throughput of SPI mode.
-  2. Completely independent of both `SPI2_HOST` (NRF24) and `SPI3_HOST` (Display).
-  3. Zero mutex contention; PCAP logging to SD card never interrupts 2.4 GHz RF sweeps or 30 FPS display rendering.
+| Subsystem | Interface | Assigned GPIOs | Notes / Pull-Ups |
+|---|---|---|---|
+| **2.8" Touch Display** | `SPI3_HOST` | `CS=5, DC=6, RST=7, MOSI=15, SCK=16, T_CS=21, T_DO=39, T_IRQ=40` | Matches `sdkconfig` `ST7789` + `XPT2046`. |
+| **MicroSD Slot (Primary)** | 1-bit `SDMMC` | `CLK=1, CMD=2, D0=4`, optional `CD=47` | `CONFIG_USING_MMC_1_BIT=y`; add 10 kOhm pull-ups to 3.3V on `CMD` and `D0`. |
+| **MicroSD Slot (Alt Shared)** | Shared `SPI3` | `CS=4, MISO=47, MOSI=15, SCK=16` | Frees `GPIO 1` and `GPIO 2` for IR TX or extra GPIO. |
+| **CC1101 SubGHz** | Shared `SPI2` | `MOSI=11, SCK=12, MISO=13, CSN=17, GDO0=47` (or `1/2` if SD shares `SPI3`) | 3.3V power only. |
+| **NFC (PN532 / ST25R3916)** | `I2C0` | `SDA=8, SCL=9`, optional `IRQ=3` | Add 4.7 kOhm pull-ups to 3.3V on `SDA` and `SCL`. |
+| **IR TX / RX** | GPIO / RMT | `IR_RX=46` (input-only), `IR_TX=1` (if SD uses `SPI3`) or `17` | Drive IR TX LED via an N-MOSFET on `5V`. |
+| **5 Navigation Buttons** | `I2C0` (`TCA9535`) | `SDA=8, SCL=9` | Uses 0 extra ESP32 GPIOs alongside XPT2046 touch. |
 
 ---
 
-#### Mode 2: Dedicated SPI Mode on Free Pins
-For standard SPI micro-SD card breakout modules:
-- **CS:** GPIO 4 (Left Header, Pin 1)
-- **SCK:** GPIO 1 (Right Header, Pin 1)
-- **MOSI:** GPIO 2 (Right Header, Pin 2)
-- **MISO:** GPIO 47 (Right Header, Pin 9)
-- **Advantages:** Completely isolated from SPI2 and SPI3 buses.
+## 6. Master 6x4 Dotted PCB Layout
 
----
-
-#### Mode 3: Shared Display SPI (`SPI3_HOST`) Mode
-If GPIO 1 and GPIO 2 must be preserved for external sensors:
-- **CS:** GPIO 4 (Dedicated SD Chip Select)
-- **SCK:** GPIO 16 (Shared with ST7735S Display Clock)
-- **MOSI:** GPIO 15 (Shared with ST7735S Display Data)
-- **MISO:** GPIO 47 (Dedicated SD Data Return Line)
-- **Coordination:** Managed by the GhostESP SPI bus arbiter (`SHARED_TFT_SD_SPI`). Requires interleaving display frame flushes with SD card disk writes.
-
----
-
-## 6. Summary of Header Pin Mapping & Breakout Locations
-
-### Left Header (22 Pins)
-```
- Pin 1:  GPIO 4   (SD CS / SDMMC D0)
- Pin 2:  3.3V     (System Logic Rail)
- Pin 3:  GPIO 5   (ST7735S Display CS)
- Pin 4:  GPIO 6   (ST7735S Display DC / A0)
- Pin 5:  GPIO 7   (ST7735S Display RST)
- Pin 6:  GPIO 15  (ST7735S Display MOSI / SDA)
- Pin 7:  GPIO 16  (ST7735S Display SCK / SCL)
- Pin 8:  GPIO 17  (UART2 TX)
- Pin 9:  GPIO 18  (UART2 RX)
- Pin 10: GPIO 8   (Primary I2C SDA - 4.7k Pullup)
- Pin 11: GPIO 3   (Strapping Pin - Caution)
- Pin 12: GPIO 9   (Primary I2C SCL - 4.7k Pullup)
- Pin 13: GPIO 10  (NRF24 CSN)
- Pin 14: GPIO 11  (NRF24 MOSI)
- Pin 15: GPIO 12  (NRF24 SCK)
- Pin 16: GPIO 13  (NRF24 MISO)
- Pin 17: GPIO 14  (NRF24 CE)
- Pin 18: GPIO 45  (Strapping Pin - Pull High)
- Pin 19: GPIO 46  (Input-Only Strapping Pin)
- Pin 20: GND      (System Ground)
- Pin 21: 5V (VIN) (5V Bus - Powers NRF24 Adapter LDO)
- Pin 22: GND      (Common Ground)
-```
-
-### Right Header (16 Pins)
-```
- Pin 1:  GPIO 1   (SD CLK / SDMMC CLK)
- Pin 2:  GPIO 2   (SD MOSI / SDMMC CMD)
- Pin 3:  GPIO 42  (JTAG MTMS / Aux GPIO)
- Pin 4:  GPIO 41  (JTAG MTDI / Aux GPIO)
- Pin 5:  GPIO 40  (JTAG MTDO / Aux GPIO)
- Pin 6:  GPIO 39  (JTAG MTCK / Aux GPIO)
- Pin 7:  GPIO 38  (FORBIDDEN: Octal PSRAM Bus Tap - DO NOT CONNECT!)
- Pin 8:  GPIO 21  (RTC_INT / Aux Interrupt)
- Pin 9:  GPIO 47  (SD MISO / SDMMC CD / Aux GPIO)
- Pin 10-16: Power / Ground / Unbonded lines
-```
+For exact `60 x 40` (`2.54 mm`) Front and horizontally mirrored Back (`X_back = 59 - X_front`) coordinates, point-to-point wire color routing, decoupling capacitor placement, and soldering instructions, refer to [docs/PCB_6X4_LAYOUT_GUIDE.md](docs/PCB_6X4_LAYOUT_GUIDE.md) and the combined assembly sheet at `docs/images/pcb_6x4_combined_sheet.png`.

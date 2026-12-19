@@ -1,18 +1,21 @@
-"""GhostESP Command Center — Industry-Grade PySide6 Engineering Suite."""
+"""GhostESP Command Center V5 — Industry-Grade PySide6 Engineering Suite."""
 
 from __future__ import annotations
 
 import csv
-import json
 import math
+import os
 import sys
 import time
 from collections import deque
 from pathlib import Path
-from typing import Dict, List, Optional
 
-from PySide6.QtCore import QEvent, QObject, Qt, QStringListModel, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPixmap
+# Import PySide6 BEFORE matplotlib. Matplotlib's Qt backend binds to whichever
+# Qt binding is already imported; if PyQt6/PyQt5 is installed it would otherwise
+# load its older Qt DLLs first and PySide6's QtCore import then fails with
+# "DLL load failed ... The specified procedure could not be found".
+from PySide6.QtCore import QEvent, QObject, QStringListModel, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -44,35 +47,50 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.figure import Figure
+# isort: split
 
 from database import GhostDatabase
 from dsp import (
     analyze_spectrum_metrics,
     analyze_temperature_series,
+    classify_ism_interference,
     estimate_ble_distance,
     process_waterfall_matrix,
     recommend_wifi_channel,
     smooth_spectrum,
 )
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
 from oui import lookup_oui
-from parsers import GhostTelemetryParser, decode_mirror_pixels, write_nrf24_pcap
+from parsers import (
+    GhostTelemetryParser,
+    decode_mirror_pixels,
+    strip_ansi,
+    write_nrf24_pcap,
+)
 from serial_comm import GhostSDRInterface, GhostSerialTransceiver
-from theme import APP_STYLESHEET, PALETTE
-
+from theme import (
+    APP_STYLESHEET,
+    PALETTE,
+    THEME_LABELS,
+    THEME_ORDER,
+    apply_theme,
+)
 
 PINOUT_ROWS = [
-    ("GPIO 1 / 2 / 4 / 47", "SD Card (SPI/SDMMC)", "Optional Slot (CS=4, CLK=1, MOSI=2, MISO=47)", "Board Config"),
-    ("GPIO 5 / 6 / 7 / 15 / 16 (+21/39/40)", "SPI3 Display + Touch", "2.8\" ST7789 240x320 (CS=5, DC=6, RST=7, MOSI=15, SCK=16) + XPT2046 (T_CS=21, T_DO=39, T_IRQ=40)", "Locked"),
-    ("GPIO 8 / 9", "I2C0 Primary", "External I2C Bus (SDA=8, SCL=9)", "Configured"),
-    ("GPIO 10 / 11 / 12 / 13 / 14", "SPI2 RF Front-End", "NRF24L01+PA+LNA (CS=10, MOSI=11, SCK=12, MISO=13, CE=14)", "HW Dependent"),
-    ("GPIO 17 / 18", "UART2 / ESP Comm", "Internal Peer UART2 (TX=17, RX=18)", "Relocated V4"),
+    ("GPIO 0 / 3 / 45 / 46", "Strapping / Input", "BOOT=0, JTAG=3, VDD_SPI=45, Input-Only=46 (IR RX / NFC IRQ)", "System / Reserved"),
+    ("GPIO 1 / 2 / 4 / 47", "SD Card (SDMMC / SPI3)", "1-bit SDMMC (CLK=1, CMD=2, D0=4, CD=47) or Shared SPI3 (CS=4, MISO=47)", "Configured"),
+    ("GPIO 5 / 6 / 7 / 15 / 16 (+21/39/40)", "SPI3 Display + Touch", "ST7789 (CS=5, DC=6, RST=7, MOSI=15, SCK=16) + XPT2046 (T_CS=21, T_DO=39, T_IRQ=40)", "Locked"),
+    ("GPIO 8 / 9", "I2C0 Primary", "Shared I2C Bus (SDA=8, SCL=9; NFC / 5-Btn IO Expander)", "Configured"),
+    ("GPIO 10 / 11 / 12 / 13 / 14", "SPI2 NRF24 #1", "NRF24L01+PA+LNA #1 (CSN=10, MOSI=11, SCK=12, MISO=13, CE=14, 5V VIN)", "HW Dependent"),
+    ("GPIO 41 / 42 (+11/12/13)", "SPI2 NRF24 #2", "NRF24L01+PA+LNA #2 (CSN=41, CE=42, shared SPI2 11/12/13, 5V VIN, IRQ=NC)", "HW Dependent"),
+    ("GPIO 17", "UART2 TX / Future CC1101", "UART2 TX / Future CC1101 CSN", "Allocated"),
+    ("GPIO 18", "GPS UART1 RX", "u-blox NEO-6M GPS RX (UART1 @ 9600 bps)", "Configured"),
     ("GPIO 19 / 20", "USB-OTG Native PHY", "USB-Serial-JTAG (COM5) & TinyUSB BadUSB/MSC", "Silicon Locked"),
-    ("GPIO 27 - 32", "Octal/Quad Flash", "16 MB Internal SPI Flash", "Silicon Locked"),
-    ("GPIO 33 - 38", "Octal PSRAM", "8 MB Internal Octal PSRAM (AP_3v3)", "Silicon Locked"),
-    ("GPIO 43 / 44", "UART1 Telemetry", "CP210x Bridge (COM6) / GPS RX=44", "Active"),
-    ("GPIO 48", "Onboard RGB", "WS2812B NeoPixel Status LED", "Active"),
+    ("GPIO 27 - 32", "Internal SPI Flash", "16 MB Internal SPI Flash (DIO @ 80 MHz)", "Silicon Locked"),
+    ("GPIO 33 - 38", "Octal PSRAM", "8 MB Internal Octal PSRAM (AP_3v3) — STRICTLY FORBIDDEN", "Silicon Locked"),
+    ("GPIO 43 / 44", "UART0 Console", "Console UART0 (TX=43, RX=44)", "Active"),
+    ("GPIO 48", "Onboard RGB", "WS2812B NeoPixel Status LED (RMT @ 800 kHz)", "Active"),
 ]
 
 COMMON_COMMANDS = [
@@ -82,11 +100,59 @@ COMMON_COMMANDS = [
     "congestion", "roguedetect start", "roguedetect status", "roguedetect stop",
     "roguedetect clear", "deauthmon start", "deauthmon status", "deauthmon stop",
     "deauthmon clear", "blescan", "bledetect", "listairtags", "listflippers",
-    "nrf24lab diag", "nrf24lab sweep 10", "nrf24lab benchmark 100",
+    "nrf24lab diag", "nrf24lab diag all", "nrf24lab scan", "nrf24lab monitor",
+    "nrf24lab sweep 10", "nrf24lab sweep 25 fast",
+    "nrf24lab dualsweep 25", "nrf24lab dualsniff 2 26 1Mbps", "nrf24lab linktest 76 20",
+    "nrf24lab benchmark 100", "nrf24lab benchmark 100 all", "nrf24lab stop",
+    "gpsinfo", "gpsinfo -s", "gpspin", "gpsbaud",
     "profile list", "profile apply 0", "profile apply 1", "profile apply 2",
     "ghost status", "ghost radar", "ghost achievements", "ghost version",
     "sd status", "sd list", "badusb list", "usbkbd status", "irpin", "nfctest", "coredump",
 ]
+
+# Page metadata drives the grouped sidebar, page headers and breadcrumbs.
+# Order is fixed: stack index == page index == nav_buttons index.
+VIEW_META = [
+    ("Dashboard", "OPERATIONS", "◆", "Mission overview — silicon vitals, RF front-end state and live telemetry."),
+    ("Device & Serial", "DEVICE", "⌁", "Serial link health, silicon identity and board-level diagnostics."),
+    ("Hardware Pinout", "DEVICE", "⊞", "Verified ESP32-S3 pin authority and live hardware self-test."),
+    ("Temperature Monitor", "DEVICE", "◐", "ESP32-S3 internal die temperature with live trend analysis."),
+    ("Screen Mirror", "DEVICE", "▣", "Native 240×320 ST7789 frame mirror with D-pad control."),
+    ("RGB LED Control", "DEVICE", "◉", "WS2812B status LED effects, colour mixer and brightness."),
+    ("Wi-Fi Discovery", "WIRELESS", "≋", "802.11 AP discovery, WPA3 audit and channel congestion analysis."),
+    ("Rogue & Deauth", "WIRELESS", "⚠", "Rogue AP detection and deauthentication frame monitoring."),
+    ("BLE Lab", "WIRELESS", "◈", "NimBLE advertiser scanning, proximity DSP and tracker detection."),
+    ("NRF24 RF Spectrum", "RF LAB", "∿", "Dual NRF24L01 real-time 2.4 GHz spectrum analysis."),
+    ("NRF24 Waterfall", "RF LAB", "▥", "Time-frequency spectrogram with synchronised power trace."),
+    ("NRF24 Signal Capture", "RF LAB", "⟐", "2.4 GHz packet capture, protocol decode and PCAP export."),
+    ("SDR Interface", "RF LAB", "◍", "External SDR host integration with honest hardware gating."),
+    ("IR / NFC / Sub-GHz", "RF LAB", "◇", "Peripheral controls for infrared, NFC and sub-GHz modules."),
+    ("BadUSB / USB HID", "TOOLS", "⇥", "USB-OTG HID laboratory guarded by explicit confirmation."),
+    ("SD & PCAP Storage", "TOOLS", "▦", "FATFS storage browser and PCAP capture management."),
+    ("Profiles & Config", "TOOLS", "⚙", "Pre-tuned research profiles and runtime configuration."),
+    ("Memory & RTOS", "TOOLS", "◫", "FreeRTOS task telemetry, heap usage and coredump audit."),
+    ("Timeline & Alerts", "DATA", "☰", "Unified security timeline, alert rules and session export."),
+    ("Command Console", "DATA", "›_", "ANSI-cleaned CLI with autocomplete and command history."),
+    ("Help & V5 Audit", "DATA", "?", "Firmware reference, capability notes and audit trail."),
+]
+
+NAV_GROUPS = ["OPERATIONS", "DEVICE", "WIRELESS", "RF LAB", "TOOLS", "DATA"]
+
+
+def _resolve_default_db_path() -> str:
+    """Resolve a writable default SQLite telemetry path (frozen-safe)."""
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        probe = exe_dir / ".ghost_write_test"
+        try:
+            probe.write_text("", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return str(exe_dir / "ghost_telemetry.db")
+        except OSError:
+            fallback_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "GhostESP"
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            return str(fallback_dir / "ghost_telemetry.db")
+    return "ghost_telemetry.db"
 
 
 class SerialSignals(QObject):
@@ -99,7 +165,7 @@ class SerialSignals(QObject):
 class MplChartWidget(QWidget):
     """Dark-themed Matplotlib canvas wrapper."""
 
-    def __init__(self, title: str, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.figure = Figure(figsize=(6, 2.8), dpi=100, facecolor=PALETTE["bg_surface"])
         self.canvas = FigureCanvas(self.figure)
@@ -122,34 +188,85 @@ class MplChartWidget(QWidget):
         self.ax.grid(True, color=PALETTE["border_subtle"], linestyle="--", linewidth=0.5, alpha=0.7)
         self.figure.subplots_adjust(left=0.06, right=0.985, top=0.91, bottom=0.10)
 
+    def restyle(self) -> None:
+        """Re-apply the active palette colours without rebuilding the plot."""
+        self.figure.set_facecolor(PALETTE["bg_surface"])
+        self.ax.set_facecolor(PALETTE["bg_console"])
+        self.ax.title.set_color(PALETTE["accent_cyan"])
+        self.ax.tick_params(colors=PALETTE["text_secondary"], labelsize=8)
+        for spine in self.ax.spines.values():
+            spine.set_color(PALETTE["border_subtle"])
+        self.ax.grid(True, color=PALETTE["border_subtle"], linestyle="--", linewidth=0.5, alpha=0.7)
+        self.canvas.draw_idle()
+
 
 def make_card(title: str) -> tuple[QFrame, QVBoxLayout]:
     card = QFrame()
     card.setObjectName("Card")
     layout = QVBoxLayout(card)
-    layout.setContentsMargins(12, 10, 12, 10)
-    layout.setSpacing(6)
+    layout.setContentsMargins(14, 12, 14, 13)
+    layout.setSpacing(8)
+    head = QHBoxLayout()
+    head.setSpacing(7)
+    mark = QLabel("◆")
+    mark.setObjectName("SectionMark")
+    mark.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     lbl = QLabel(title.upper())
     lbl.setObjectName("SectionTitle")
     lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-    layout.addWidget(lbl)
+    head.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+    head.addWidget(lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+    head.addStretch(1)
+    layout.addLayout(head)
     return card, layout
 
 
-def make_kpi(label: str, default_val: str = "--", accent: str = PALETTE["text_primary"]) -> tuple[QFrame, QLabel]:
+def make_kpi(label: str, default_val: str = "--", accent: str = "primary") -> tuple[QFrame, QLabel]:
     card = QFrame()
-    card.setObjectName("Card")
+    card.setObjectName("KpiCard")
+    card.setProperty("accent", accent)
     layout = QVBoxLayout(card)
-    layout.setContentsMargins(12, 10, 12, 10)
-    layout.setSpacing(3)
+    layout.setContentsMargins(14, 11, 14, 11)
+    layout.setSpacing(4)
     hdr = QLabel(label.upper())
-    hdr.setObjectName("SectionTitle")
+    hdr.setObjectName("KpiLabel")
     val = QLabel(default_val)
     val.setObjectName("MetricValue")
-    val.setStyleSheet(f"color: {accent};")
+    val.setProperty("accent", accent)
     layout.addWidget(hdr)
     layout.addWidget(val)
     return card, val
+
+
+def make_scroll_card(title: str) -> tuple[QFrame, QVBoxLayout]:
+    """Card whose body scrolls — ideal for dense instrument control rails."""
+    card = QFrame()
+    card.setObjectName("Card")
+    outer = QVBoxLayout(card)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(0)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    inner = QWidget()
+    inner.setObjectName("RailInner")
+    layout = QVBoxLayout(inner)
+    layout.setContentsMargins(14, 12, 14, 13)
+    layout.setSpacing(8)
+    head = QHBoxLayout()
+    head.setSpacing(7)
+    mark = QLabel("◆")
+    mark.setObjectName("SectionMark")
+    lbl = QLabel(title.upper())
+    lbl.setObjectName("SectionTitle")
+    head.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+    head.addWidget(lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+    head.addStretch(1)
+    layout.addLayout(head)
+    scroll.setWidget(inner)
+    outer.addWidget(scroll)
+    return card, layout
 
 
 class GhostCommandCenterWindow(QMainWindow):
@@ -157,8 +274,9 @@ class GhostCommandCenterWindow(QMainWindow):
 
     def __init__(self, db_path: str = "ghost_telemetry.db") -> None:
         super().__init__()
-        self.setWindowTitle("GhostESP Command Center V4 // 7Semi ESP32-S3-WROOM-1-N16R8")
-        self.resize(1460, 900)
+        self.setWindowTitle("GhostESP Command Center V5 · 7Semi ESP32-S3-WROOM-1-N16R8")
+        self.resize(1520, 940)
+        self.setMinimumSize(1180, 720)
         self.setStyleSheet(APP_STYLESHEET)
 
         self.db = GhostDatabase(db_path=db_path)
@@ -175,21 +293,32 @@ class GhostCommandCenterWindow(QMainWindow):
             on_mirror_callback=self.signals.mirror_packet.emit,
         )
 
-        self.session_id: Optional[int] = None
-        self.known_aps: Dict[str, int] = {}
-        self.known_bles: Dict[str, int] = {}
+        self.session_id: int | None = None
+        self.known_aps: dict[str, int] = {}
+        self.known_bles: dict[str, int] = {}
         self.temp_points: deque = deque(maxlen=120)
-        self.sweep_bins: Dict[int, int] = {}
-        self.nrf_peak_hold: Dict[int, int] = {}
+        self.sweep_bins: dict[int, int] = {}
+        self.nrf_peak_hold: dict[int, int] = {}
         self.nrf_ema_state = None
         self.nrf_waterfall_history: deque = deque(maxlen=120)
-        self.wifi_aps_cache: Dict[str, dict] = {}
+        self.wifi_aps_cache: dict[str, dict] = {}
         self.foxhunt_target: str = ""
         self.nrf_pkt_counter: int = 0
-        self.cmd_history: List[str] = []
+        self._nrf_detect_seen_in_sweep: bool = False
+        self.cmd_history: list[str] = []
         self._history_idx: int = -1
-        self.nav_buttons: List[QPushButton] = []
+        self.nav_buttons: list[QPushButton] = []
+        self._nav_entries: list[tuple[int, QPushButton, str]] = []
+        self._nav_section_labels: dict[str, QLabel] = {}
+        self._active_page: int = 0
         self._last_cmd: str = ""
+        self._wardrive_active: bool = False
+        self._wardrive_path: str = ""
+        self._wardrive_mode: str = ""
+        self._wardrive_rows: int = 0
+
+        self._f11_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
+        self._f11_shortcut.activated.connect(self._toggle_fullscreen)
 
         self.temp_poll_timer = QTimer(self)
         self.temp_poll_timer.timeout.connect(self._poll_temperature)
@@ -207,6 +336,237 @@ class GhostCommandCenterWindow(QMainWindow):
         self._refresh_ports()
         self._load_persisted_snapshot()
 
+    def _build_top_bar(self, root_layout: QVBoxLayout) -> None:
+        top_bar = QFrame()
+        top_bar.setObjectName("TopBar")
+        top_bar.setFixedHeight(64)
+        tb = QHBoxLayout(top_bar)
+        tb.setContentsMargins(18, 8, 18, 8)
+        tb.setSpacing(12)
+
+        mark = QLabel("◈")
+        mark.setObjectName("BrandMark")
+        tb.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        brand_box = QVBoxLayout()
+        brand_box.setSpacing(0)
+        brand_title = QLabel("GHOSTESP")
+        brand_title.setObjectName("BrandTitle")
+        brand_sub = QLabel("COMMAND CENTER · V5")
+        brand_sub.setObjectName("BrandSub")
+        brand_box.addWidget(brand_title)
+        brand_box.addWidget(brand_sub)
+        tb.addLayout(brand_box)
+
+        divider = QFrame()
+        divider.setObjectName("TopDivider")
+        tb.addWidget(divider, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        hw_lbl = QLabel("ESP32-S3 · N16R8")
+        hw_lbl.setObjectName("HardwareChip")
+        tb.addWidget(hw_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        tb.addStretch(1)
+
+        def field(text: str, widget: QWidget) -> QWidget:
+            box = QWidget()
+            v = QVBoxLayout(box)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(1)
+            lbl = QLabel(text)
+            lbl.setObjectName("FieldLabel")
+            v.addWidget(lbl)
+            v.addWidget(widget)
+            return box
+
+        self.theme_combo = QComboBox()
+        self.theme_combo.setMinimumWidth(150)
+        for key in THEME_ORDER:
+            self.theme_combo.addItem(THEME_LABELS[key], userData=key)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_selected)
+        tb.addWidget(field("PALETTE", self.theme_combo), 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.port_combo = QComboBox()
+        self.port_combo.setMinimumWidth(170)
+        tb.addWidget(field("PORT", self.port_combo), 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.baud_combo = QComboBox()
+        self.baud_combo.addItems(["115200", "460800", "921600"])
+        self.baud_combo.setMinimumWidth(96)
+        tb.addWidget(field("BAUD", self.baud_combo), 0, Qt.AlignmentFlag.AlignVCenter)
+
+        btn_refresh = QPushButton("Refresh")
+        btn_refresh.setObjectName("GhostBtn")
+        btn_refresh.setToolTip("Re-scan available serial ports")
+        btn_refresh.clicked.connect(self._refresh_ports)
+        tb.addWidget(btn_refresh, 0, Qt.AlignmentFlag.AlignBottom)
+
+        self.btn_connect = QPushButton("CONNECT")
+        self.btn_connect.setObjectName("PrimaryBtn")
+        self.btn_connect.setMinimumWidth(112)
+        self.btn_connect.clicked.connect(self._toggle_connect)
+        tb.addWidget(self.btn_connect, 0, Qt.AlignmentFlag.AlignBottom)
+
+        self.conn_badge = QLabel("OFFLINE")
+        self.conn_badge.setObjectName("BadgeOffline")
+        tb.addWidget(self.conn_badge, 0, Qt.AlignmentFlag.AlignBottom)
+        root_layout.addWidget(top_bar)
+
+    def _build_sidebar(self, body: QHBoxLayout) -> None:
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(252)
+        sb_wrap = QVBoxLayout(sidebar)
+        sb_wrap.setContentsMargins(0, 0, 0, 0)
+        sb_wrap.setSpacing(0)
+
+        search_wrap = QWidget()
+        search_lay = QVBoxLayout(search_wrap)
+        search_lay.setContentsMargins(12, 14, 12, 6)
+        self.nav_search = QLineEdit()
+        self.nav_search.setObjectName("NavSearch")
+        self.nav_search.setPlaceholderText("Search modules…  (Ctrl+K)")
+        self.nav_search.setClearButtonEnabled(True)
+        self.nav_search.textChanged.connect(self._filter_nav)
+        search_lay.addWidget(self.nav_search)
+        self.nav_search_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self.nav_search_shortcut.activated.connect(self.nav_search.setFocus)
+        sb_wrap.addWidget(search_wrap)
+
+        self.nav_scroll = QScrollArea()
+        self.nav_scroll.setWidgetResizable(True)
+        self.nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sb_inner = QWidget()
+        sb_inner.setObjectName("SidebarInner")
+        self.sb_layout = QVBoxLayout(sb_inner)
+        self.sb_layout.setContentsMargins(0, 2, 0, 8)
+        self.sb_layout.setSpacing(1)
+        self.nav_scroll.setWidget(sb_inner)
+        sb_wrap.addWidget(self.nav_scroll, 1)
+
+        footer_wrap = QWidget()
+        footer_lay = QVBoxLayout(footer_wrap)
+        footer_lay.setContentsMargins(10, 6, 10, 12)
+        self.nav_footer = QLabel()
+        self.nav_footer.setObjectName("NavFooter")
+        self.nav_footer.setTextFormat(Qt.TextFormat.RichText)
+        self.nav_footer.setWordWrap(True)
+        footer_lay.addWidget(self.nav_footer)
+        sb_wrap.addWidget(footer_wrap)
+
+        body.addWidget(sidebar)
+
+    def _build_sidebar_nav(self) -> None:
+        for group in NAV_GROUPS:
+            label = QLabel(group)
+            label.setObjectName("NavSection")
+            self.sb_layout.addWidget(label)
+            self._nav_section_labels[group] = label
+            for idx, meta in enumerate(VIEW_META):
+                if meta[1] != group:
+                    continue
+                name, _category, icon, _subtitle = meta
+                btn = QPushButton(f"{icon}   {name}")
+                btn.setObjectName("NavBtn")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setToolTip(f"{idx + 1:02d} · {name}")
+                btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
+                self.sb_layout.addWidget(btn)
+                self.nav_buttons[idx] = btn
+                self._nav_entries.append((idx, btn, group))
+        self.sb_layout.addStretch(1)
+
+    def _filter_nav(self, text: str) -> None:
+        def squash(value: str) -> str:
+            return value.lower().replace(" ", "").replace("-", "").replace("/", "").replace("_", "")
+
+        needle = squash(text.strip())
+        populated: set[str] = set()
+        for idx, btn, group in self._nav_entries:
+            meta = VIEW_META[idx]
+            haystack = squash(f"{meta[0]} {meta[1]} {btn.text()}")
+            match = not needle or needle in haystack
+            btn.setVisible(match)
+            if match:
+                populated.add(group)
+        for group, label in self._nav_section_labels.items():
+            label.setVisible(group in populated)
+
+    def _wrap_page(self, index: int, meta: tuple[str, str, str, str], content: QWidget) -> QWidget:
+        name, category, _icon, subtitle = meta
+        page = QWidget()
+        page.setObjectName("Page")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(22, 16, 22, 18)
+        lay.setSpacing(14)
+
+        header = QFrame()
+        header.setObjectName("PageHeader")
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(0, 0, 0, 10)
+        hl.setSpacing(14)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(2)
+        eyebrow = QLabel(f"{category}   ·   MODULE {index + 1:02d} / {len(VIEW_META)}")
+        eyebrow.setObjectName("Eyebrow")
+        title = QLabel(name)
+        title.setObjectName("PageTitle")
+        desc = QLabel(subtitle)
+        desc.setObjectName("PageSubtitle")
+        desc.setWordWrap(True)
+        text_col.addWidget(eyebrow)
+        text_col.addWidget(title)
+        text_col.addWidget(desc)
+        hl.addLayout(text_col, 1)
+
+        chip = QLabel(f"●  {category}")
+        chip.setObjectName("SectionChip")
+        chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hl.addWidget(chip, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addWidget(header)
+
+        if content.layout() is not None:
+            content.layout().setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(content, 1)
+        return page
+
+    def _on_theme_selected(self, index: int) -> None:
+        key = self.theme_combo.itemData(index) or THEME_ORDER[0]
+        self._apply_theme(str(key))
+
+    def _apply_theme(self, key: str) -> None:
+        self.setStyleSheet(apply_theme(key))
+        for widget in self.findChildren(QWidget):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        for chart in self.findChildren(MplChartWidget):
+            chart.restyle()
+        if hasattr(self, "nrf_wf_figure"):
+            self.nrf_wf_figure.set_facecolor(PALETTE["bg_surface"])
+            self._redraw_nrf_waterfall()
+        if hasattr(self, "nrf_chart"):
+            self.nrf_ema_state = None
+            self._redraw_nrf_chart()
+        if hasattr(self, "temp_chart"):
+            self._redraw_temp_chart()
+        if hasattr(self, "rgb_sliders"):
+            self._update_rgb_preview()
+        self._update_nav_footer()
+        self.status_bar.showMessage(f"Palette applied · {THEME_LABELS.get(key, key)}", 4000)
+
+    def _update_nav_footer(self) -> None:
+        if not hasattr(self, "nav_footer"):
+            return
+        _name, _category, _icon, _subtitle = VIEW_META[self._active_page]
+        live = bool(self.serial.running)
+        dot = PALETTE["accent_primary"] if live else PALETTE["text_muted"]
+        state = "LIVE" if live else "OFFLINE"
+        self.nav_footer.setText(
+            f"<span style='color:{dot};'>●</span> <b>{VIEW_META[self._active_page][0]}</b><br/>"
+            f"<span style='color:{PALETTE['text_muted']};'>Module {self._active_page + 1:02d} / {len(VIEW_META)} · {state}</span>"
+        )
+
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
@@ -214,119 +574,69 @@ class GhostCommandCenterWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # Top connection & hardware identity bar
-        top_bar = QFrame()
-        top_bar.setObjectName("TopBar")
-        top_bar.setFixedHeight(52)
-        tb = QHBoxLayout(top_bar)
-        tb.setContentsMargins(14, 6, 14, 6)
-        tb.setSpacing(10)
+        self._build_top_bar(root_layout)
 
-        brand = QLabel("GHOSTESP // COMMAND V4")
-        brand.setStyleSheet(f"color: {PALETTE['accent_green']}; font-size: 15px; font-weight: 800; letter-spacing: 1px;")
-        tb.addWidget(brand)
-
-        hw_lbl = QLabel("7Semi ESP32-S3 N16R8")
-        hw_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 11px;")
-        tb.addWidget(hw_lbl)
-        tb.addStretch(1)
-
-        self.port_combo = QComboBox()
-        self.port_combo.setMinimumWidth(140)
-        tb.addWidget(QLabel("Port:"))
-        tb.addWidget(self.port_combo)
-
-        self.baud_combo = QComboBox()
-        self.baud_combo.addItems(["115200", "460800", "921600"])
-        tb.addWidget(QLabel("Baud:"))
-        tb.addWidget(self.baud_combo)
-
-        btn_refresh = QPushButton("Refresh")
-        btn_refresh.clicked.connect(self._refresh_ports)
-        tb.addWidget(btn_refresh)
-
-        self.btn_connect = QPushButton("CONNECT")
-        self.btn_connect.setObjectName("PrimaryBtn")
-        self.btn_connect.clicked.connect(self._toggle_connect)
-        tb.addWidget(self.btn_connect)
-
-        self.conn_badge = QLabel("OFFLINE")
-        self.conn_badge.setObjectName("BadgeOffline")
-        tb.addWidget(self.conn_badge)
-        root_layout.addWidget(top_bar)
-
-        # Workspace splitter: Left sidebar + Stacked Views
+        # Workspace: grouped sidebar + stacked module views
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(220)
-        sb_scroll = QScrollArea()
-        sb_scroll.setWidgetResizable(True)
-        sb_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        sb_inner = QWidget()
-        sb_inner.setStyleSheet(f"background-color: {PALETTE['bg_sidebar']};")
-        self.sb_layout = QVBoxLayout(sb_inner)
-        self.sb_layout.setContentsMargins(0, 8, 0, 8)
-        self.sb_layout.setSpacing(2)
-        sb_scroll.setWidget(sb_inner)
-        sb_wrap = QVBoxLayout(sidebar)
-        sb_wrap.setContentsMargins(0, 0, 0, 0)
-        sb_wrap.addWidget(sb_scroll)
-        body.addWidget(sidebar)
+        self._build_sidebar(body)
 
         self.stack = QStackedWidget()
         body.addWidget(self.stack, 1)
         root_layout.addLayout(body, 1)
 
-        # Build all 21 views cleanly
-        views = [
-            ("Dashboard", self._view_dashboard()),
-            ("Device & Serial", self._view_serial()),
-            ("Hardware Pinout", self._view_hardware()),
-            ("Temperature Monitor", self._view_temperature()),
-            ("Screen Mirror", self._view_screen_mirror()),
-            ("RGB LED Control", self._view_rgb_led()),
-            ("Wi-Fi Discovery", self._view_wifi()),
-            ("Rogue & Deauth", self._view_security()),
-            ("BLE Lab", self._view_ble()),
-            ("NRF24 RF Spectrum", self._view_nrf24_spectrum()),
-            ("NRF24 Waterfall", self._view_nrf24_waterfall()),
-            ("NRF24 Signal Capture", self._view_nrf24_capture()),
-            ("SDR Interface", self._view_sdr()),
-            ("IR / NFC / Sub-GHz", self._view_rf_misc()),
-            ("BadUSB / USB HID", self._view_usb()),
-            ("SD & PCAP Storage", self._view_storage()),
-            ("Profiles & Config", self._view_profiles()),
-            ("Memory & RTOS", self._view_system_health()),
-            ("Timeline & Alerts", self._view_timeline()),
-            ("Command Console", self._view_console()),
-            ("Help & V4 Audit", self._view_help()),
+        builders = [
+            self._view_dashboard,
+            self._view_serial,
+            self._view_hardware,
+            self._view_temperature,
+            self._view_screen_mirror,
+            self._view_rgb_led,
+            self._view_wifi,
+            self._view_security,
+            self._view_ble,
+            self._view_nrf24_spectrum,
+            self._view_nrf24_waterfall,
+            self._view_nrf24_capture,
+            self._view_sdr,
+            self._view_rf_misc,
+            self._view_usb,
+            self._view_storage,
+            self._view_profiles,
+            self._view_system_health,
+            self._view_timeline,
+            self._view_console,
+            self._view_help,
         ]
-        for idx, (name, widget) in enumerate(views):
-            btn = QPushButton(f"  {idx + 1:02d}. {name}")
-            btn.setObjectName("NavBtn")
-            btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
-            self.sb_layout.addWidget(btn)
-            self.nav_buttons.append(btn)
-            self.stack.addWidget(widget)
-        self.sb_layout.addStretch(1)
+        self.nav_buttons = [None] * len(builders)  # type: ignore[list-item]
+        for idx, builder in enumerate(builders):
+            content = builder()
+            self.stack.addWidget(self._wrap_page(idx, VIEW_META[idx], content))
+        self._build_sidebar_nav()
         self._switch_page(0)
 
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
-        self.status_bar.showMessage("Ready | Select serial port (COM5 USB-JTAG or COM6 UART) and click CONNECT.")
+        self.status_bar.showMessage(
+            "Ready · select a port (COM5 USB-JTAG or COM6 UART) and click CONNECT to open the telemetry link."
+        )
 
     def _switch_page(self, index: int) -> None:
+        self._active_page = index
         self.stack.setCurrentIndex(index)
         for i, btn in enumerate(self.nav_buttons):
+            if btn is None:
+                continue
             btn.setProperty("active", "true" if i == index else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self._update_nav_footer()
+        active = self.nav_buttons[index] if index < len(self.nav_buttons) else None
+        if active is not None and hasattr(self, "nav_scroll"):
+            self.nav_scroll.ensureWidgetVisible(active, 0, 60)
 
-    # ---------------- 17 Structured Engineering Views ----------------
+    # ---------------- 21 Structured Engineering Views ----------------
 
     def _view_dashboard(self) -> QWidget:
         w = QWidget()
@@ -336,19 +646,24 @@ class GhostCommandCenterWindow(QMainWindow):
 
         grid = QGridLayout()
         grid.setSpacing(10)
-        c1, self.kpi_temp = make_kpi("Silicon Die Temp", "--.- C", PALETTE["accent_amber"])
-        c2, self.kpi_sram = make_kpi("Internal SRAM Free", "-- KB", PALETTE["accent_green"])
-        c3, self.kpi_psram = make_kpi("Octal PSRAM Free", "-- MB", PALETTE["accent_cyan"])
-        c4, self.kpi_aps = make_kpi("Discovered APs", "0", PALETTE["text_primary"])
-        c5, self.kpi_ble = make_kpi("BLE Advertisers", "0", PALETTE["accent_purple"])
-        c6, self.kpi_threats = make_kpi("Rogue / Deauth Alerts", "0 / 0 fps", PALETTE["accent_red"])
+        c1, self.kpi_temp = make_kpi("Silicon Die Temp", "--.- C", "amber")
+        c2, self.kpi_sram = make_kpi("Internal SRAM Free", "-- KB", "green")
+        c3, self.kpi_psram = make_kpi("Octal PSRAM Free", "-- MB", "cyan")
+        c4, self.kpi_aps = make_kpi("Discovered APs", "0", "primary")
+        c5, self.kpi_ble = make_kpi("BLE Advertisers", "0", "purple")
+        c6, self.kpi_threats = make_kpi("Rogue / Deauth Alerts", "0 / 0 fps", "red")
         for col, card in enumerate((c1, c2, c3, c4, c5, c6)):
             grid.addWidget(card, 0, col)
+            grid.setColumnStretch(col, 1)
         lay.addLayout(grid)
 
+        mid = QHBoxLayout()
+        mid.setSpacing(12)
+
         act_card, act_lay = make_card("Quick Hardware & Security Workflows")
-        row = QHBoxLayout()
-        for label, cmd, obj in [
+        act_grid = QGridLayout()
+        act_grid.setSpacing(8)
+        actions = [
             ("Read Die Temp (JSON)", "temp json", "PrimaryBtn"),
             ("Run Self-Test", "selftest", ""),
             ("Start Wi-Fi Scan", "scanap", ""),
@@ -357,19 +672,96 @@ class GhostCommandCenterWindow(QMainWindow):
             ("Rogue Status", "roguedetect status", ""),
             ("Deauth Status", "deauthmon status", ""),
             ("Profiles List", "profile list", ""),
-        ]:
+        ]
+        for i, (label, cmd, obj) in enumerate(actions):
             b = QPushButton(label)
             if obj:
                 b.setObjectName(obj)
             b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
-            row.addWidget(b)
-        act_lay.addLayout(row)
-        lay.addWidget(act_card)
+            act_grid.addWidget(b, i // 4, i % 4)
+        for col in range(4):
+            act_grid.setColumnStretch(col, 1)
+        act_lay.addLayout(act_grid)
+
+        self.dash_nrf_lbl = QLabel("NRF24 R1 (CS10): UNPROBED  ·  R2 (CS41): UNPROBED")
+        self.dash_nrf_lbl.setObjectName("Readout")
+        act_lay.addWidget(self.dash_nrf_lbl)
+
+        nrf_row = QHBoxLayout()
+        nrf_row.setSpacing(8)
+        for label, cmd in (
+            ("Dual Diag (R1+R2)", "nrf24lab diag all"),
+            ("Dual Split Sweep", "nrf24lab dualsweep 25"),
+            ("Passive Band Scan", "nrf24lab scan 25"),
+            ("RF Link Test", "nrf24lab linktest 76 20"),
+        ):
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
+            nrf_row.addWidget(b)
+        b_open_nrf = QPushButton("Open NRF24 Lab")
+        b_open_nrf.setObjectName("PrimaryBtn")
+        b_open_nrf.clicked.connect(lambda: self._switch_page(9))
+        nrf_row.addWidget(b_open_nrf)
+        act_lay.addLayout(nrf_row)
+
+        wd_row = QHBoxLayout()
+        wd_row.setSpacing(8)
+        wd_lbl = QLabel("WARDRIVING:")
+        wd_lbl.setObjectName("FieldLabel")
+        wd_row.addWidget(wd_lbl)
+        self.wd_mode_combo = QComboBox()
+        self.wd_mode_combo.addItems(["Wi-Fi (startwd)", "BLE (blewardriving)", "Dual Wi-Fi + BLE (dualwd)"])
+        wd_row.addWidget(self.wd_mode_combo)
+        self.wd_start_btn = QPushButton("Start Wardriving (Laptop CSV)")
+        self.wd_start_btn.setObjectName("PrimaryBtn")
+        self.wd_start_btn.clicked.connect(self._start_wardriving_ui)
+        wd_row.addWidget(self.wd_start_btn)
+        self.wd_stop_btn = QPushButton("Stop Wardriving")
+        self.wd_stop_btn.setObjectName("DangerBtn")
+        self.wd_stop_btn.clicked.connect(self._stop_wardriving_ui)
+        wd_row.addWidget(self.wd_stop_btn)
+        act_lay.addLayout(wd_row)
+
+        self.dash_wd_lbl = QLabel("Wardriving: IDLE (standalone ESP32 saves to SD card; connected app saves to laptop)")
+        self.dash_wd_lbl.setObjectName("ReadoutMuted")
+        self.dash_wd_lbl.setWordWrap(True)
+        act_lay.addWidget(self.dash_wd_lbl)
+        mid.addWidget(act_card, 3)
+
+        status_card, status_lay = make_card("Link & Session Status")
+        status_card.setMinimumWidth(250)
+        link_lbl = QLabel("SERIAL LINK")
+        link_lbl.setObjectName("FieldLabel")
+        self.dash_link_lbl = QLabel("○  OFFLINE — no active session")
+        self.dash_link_lbl.setObjectName("ReadoutAccentStrong")
+        self.dash_link_lbl.setWordWrap(True)
+        store_lbl = QLabel("TELEMETRY STORE")
+        store_lbl.setObjectName("FieldLabel")
+        self.dash_store_lbl = QLabel("SQLite WAL · ghost_telemetry.db")
+        self.dash_store_lbl.setObjectName("Readout")
+        self.dash_store_lbl.setWordWrap(True)
+        profile_lbl = QLabel("PROFILE")
+        profile_lbl.setObjectName("FieldLabel")
+        self.dash_profile_lbl = QLabel("Auto profile scan queued on connect")
+        self.dash_profile_lbl.setObjectName("ReadoutMuted")
+        self.dash_profile_lbl.setWordWrap(True)
+        status_lay.addWidget(link_lbl)
+        status_lay.addWidget(self.dash_link_lbl)
+        status_lay.addSpacing(4)
+        status_lay.addWidget(store_lbl)
+        status_lay.addWidget(self.dash_store_lbl)
+        status_lay.addSpacing(4)
+        status_lay.addWidget(profile_lbl)
+        status_lay.addWidget(self.dash_profile_lbl)
+        status_lay.addStretch(1)
+        mid.addWidget(status_card, 1)
+        lay.addLayout(mid)
 
         feed_card, feed_lay = make_card("Live Operational Telemetry Feed")
         self.dash_log = QPlainTextEdit()
         self.dash_log.setReadOnly(True)
         self.dash_log.setMaximumBlockCount(400)
+        self.dash_log.setPlaceholderText("Connect a device to stream live telemetry, alerts and command output…")
         feed_lay.addWidget(self.dash_log)
         lay.addWidget(feed_card, 1)
         return w
@@ -395,10 +787,12 @@ class GhostCommandCenterWindow(QMainWindow):
             else:
                 b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             btns.addWidget(b)
+        btns.addStretch(1)
         cl.addLayout(btns)
         self.serial_log = QPlainTextEdit()
         self.serial_log.setReadOnly(True)
         self.serial_log.setMaximumBlockCount(1000)
+        self.serial_log.setPlaceholderText("Silicon identity, uptime, MAC and reset diagnostics appear here…")
         cl.addWidget(self.serial_log)
         lay.addWidget(card)
         return w
@@ -419,10 +813,14 @@ class GhostCommandCenterWindow(QMainWindow):
         lay.addWidget(p_card, 1)
 
         s_card, sl = make_card("Live Automated Self-Test (`selftest`)")
+        selftest_row = QHBoxLayout()
         b = QPushButton("Execute Live Hardware Self-Test")
         b.setObjectName("PrimaryBtn")
+        b.setMaximumWidth(320)
         b.clicked.connect(lambda: self._send_cmd("selftest"))
-        sl.addWidget(b)
+        selftest_row.addWidget(b)
+        selftest_row.addStretch(1)
+        sl.addLayout(selftest_row)
         self.selftest_table = QTableWidget(0, 4)
         self.selftest_table.setHorizontalHeaderLabels(["Subsystem", "Diagnostic Test", "Result", "Details"])
         self.selftest_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -439,7 +837,7 @@ class GhostCommandCenterWindow(QMainWindow):
         ctl_card, ctl_lay = make_card("ESP32 Chip Internal Temperature Monitor")
         row = QHBoxLayout()
         self.temp_now_lbl = QLabel("--.- C (--.- F)")
-        self.temp_now_lbl.setStyleSheet(f"color: {PALETTE['accent_amber']}; font-size: 20px; font-weight: 800; font-family: Consolas;")
+        self.temp_now_lbl.setObjectName("TempValue")
         row.addWidget(self.temp_now_lbl)
         row.addStretch(1)
 
@@ -473,7 +871,7 @@ class GhostCommandCenterWindow(QMainWindow):
         ctl_lay.addLayout(row)
 
         self.temp_stats_lbl = QLabel("Min: -- | Max: -- | Avg: -- | HW Range: -10..80 C | Samples: 0")
-        self.temp_stats_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-family: Consolas;")
+        self.temp_stats_lbl.setObjectName("Readout")
         ctl_lay.addWidget(self.temp_stats_lbl)
         lay.addWidget(ctl_card)
 
@@ -504,13 +902,13 @@ class GhostCommandCenterWindow(QMainWindow):
         c_lay.setContentsMargins(8, 8, 8, 8)
         self.mirror_canvas = QLabel()
         self.mirror_canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.mirror_canvas.setStyleSheet(f"background-color: {PALETTE['bg_console']}; border: 1px solid {PALETTE['border_subtle']};")
+        self.mirror_canvas.setObjectName("MirrorCanvas")
         self.mirror_canvas.setMinimumSize(1, 1)
         self.mirror_canvas.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         c_lay.addWidget(self.mirror_canvas, 1)
         self.mirror_info_lbl = QLabel("Resolution: 240x320 (ST7789 Ready) | Frames: 0 | Mode: Sharp (1:1)")
         self.mirror_info_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.mirror_info_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-family: Consolas; font-size: 11px;")
+        self.mirror_info_lbl.setObjectName("Readout")
         c_lay.addWidget(self.mirror_info_lbl)
         lay.addWidget(canvas_wrap, 1)
 
@@ -544,7 +942,7 @@ class GhostCommandCenterWindow(QMainWindow):
 
         hint = QLabel("WASD / Arrows / Enter")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint.setStyleSheet(f"color: {PALETTE['text_muted']}; font-size: 10px;")
+        hint.setObjectName("HintText")
         cl.addWidget(hint)
 
         r1 = QHBoxLayout()
@@ -704,6 +1102,7 @@ class GhostCommandCenterWindow(QMainWindow):
         self.rgb_log = QPlainTextEdit()
         self.rgb_log.setReadOnly(True)
         self.rgb_log.setMaximumHeight(110)
+        self.rgb_log.setMaximumBlockCount(2000)
         self.rgb_log.setPlaceholderText("RGB LED status & intensity telemetry appears here...")
         lay.addWidget(self.rgb_log, 0)
         lay.addStretch(1)
@@ -716,35 +1115,48 @@ class GhostCommandCenterWindow(QMainWindow):
         lay.setContentsMargins(14, 14, 14, 14)
 
         card, cl = make_card("802.11 Access Point Discovery & Security Analyzer")
-        bar = QHBoxLayout()
-        for label, cmd, obj in [
+        bar = QVBoxLayout()
+        bar.setSpacing(8)
+        scan_row = QHBoxLayout()
+        util_row = QHBoxLayout()
+        scan_row.setSpacing(8)
+        util_row.setSpacing(8)
+        scan_actions = [
             ("Start AP Scan", "scanap", "PrimaryBtn"),
             ("Stop Scan", "stopscan", "DangerBtn"),
             ("List Cached APs", "list -a", ""),
             ("WPA3 Check", "wpa3check", ""),
             ("Channel Congestion", "congestion", ""),
+        ]
+        util_actions = [
             ("Clear Table", "__clear", ""),
             ("Export CSV", "__csv", ""),
-        ]:
-            b = QPushButton(label)
-            if obj:
-                b.setObjectName(obj)
-            if cmd == "__clear":
-                b.clicked.connect(self._clear_wifi)
-            elif cmd == "__csv":
-                b.clicked.connect(self._export_wifi_csv)
-            else:
-                b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
-            bar.addWidget(b)
+        ]
+        for target, actions in ((scan_row, scan_actions), (util_row, util_actions)):
+            for label, cmd, obj in actions:
+                b = QPushButton(label)
+                if obj:
+                    b.setObjectName(obj)
+                if cmd == "__clear":
+                    b.clicked.connect(self._clear_wifi)
+                elif cmd == "__csv":
+                    b.clicked.connect(self._export_wifi_csv)
+                else:
+                    b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
+                target.addWidget(b)
+        scan_row.addStretch(1)
         self.wifi_dsp_lbl = QLabel("Cleanest 2.4G Ch: --")
-        self.wifi_dsp_lbl.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace;")
-        bar.addStretch(1)
-        bar.addWidget(self.wifi_dsp_lbl)
+        self.wifi_dsp_lbl.setObjectName("ReadoutAccent")
+        util_row.addStretch(1)
+        util_row.addWidget(self.wifi_dsp_lbl)
+        bar.addLayout(scan_row)
+        bar.addLayout(util_row)
         cl.addLayout(bar)
 
         self.wifi_table = QTableWidget(0, 7)
         self.wifi_table.setHorizontalHeaderLabels(["BSSID", "SSID", "Ch", "RSSI", "Security", "Vendor", "Threat"])
         self.wifi_table.setSortingEnabled(True)
+        self.wifi_table.horizontalHeader().setSortIndicatorShown(False)
         self.wifi_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         cl.addWidget(self.wifi_table, 2)
 
@@ -778,7 +1190,9 @@ class GhostCommandCenterWindow(QMainWindow):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(14, 14, 14, 14)
 
+        ctrl_card, ctrl_l = make_card("Rogue AP Detector & Deauthentication Monitor")
         bar = QHBoxLayout()
+        bar.setSpacing(8)
         for label, cmd in [
             ("Rogue Start", "roguedetect start"),
             ("Rogue Status", "roguedetect status"),
@@ -790,11 +1204,13 @@ class GhostCommandCenterWindow(QMainWindow):
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             bar.addWidget(b)
-        lay.addLayout(bar)
+        bar.addStretch(1)
+        ctrl_l.addLayout(bar)
 
         self.sec_summary = QLabel("Rogue Detector: IDLE | Deauth Monitor: IDLE (0 fps)")
-        self.sec_summary.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: Consolas; font-weight: bold;")
-        lay.addWidget(self.sec_summary)
+        self.sec_summary.setObjectName("ReadoutAccentStrong")
+        ctrl_l.addWidget(self.sec_summary)
+        lay.addWidget(ctrl_card)
 
         card, cl = make_card("Deauthentication / Disassociation Frame Log")
         self.deauth_table = QTableWidget(0, 5)
@@ -810,37 +1226,50 @@ class GhostCommandCenterWindow(QMainWindow):
         lay.setContentsMargins(14, 14, 14, 14)
 
         card, cl = make_card("BLE Lab & Advertiser Telemetry (Fixed NimBLE 6KB Stack)")
-        bar = QHBoxLayout()
-        for label, cmd, obj in [
+        bar = QVBoxLayout()
+        bar.setSpacing(8)
+        scan_row = QHBoxLayout()
+        util_row = QHBoxLayout()
+        scan_row.setSpacing(8)
+        util_row.setSpacing(8)
+        scan_actions = [
             ("BLE Detect (bledetect)", "bledetect", "PrimaryBtn"),
             ("BLE Scan -t", "blescan -t", ""),
             ("BLE Scan -adv", "blescan -adv", ""),
             ("List Adv", "listadv", ""),
             ("Stop BLE Scan", "stopscan", "DangerBtn"),
+        ]
+        util_actions = [
             ("AirTags", "listairtags", ""),
             ("Flippers", "listflippers", ""),
             ("Clear", "__clear", ""),
             ("Export CSV", "__csv", ""),
-        ]:
-            b = QPushButton(label)
-            if obj:
-                b.setObjectName(obj)
-            if cmd == "__clear":
-                b.clicked.connect(self._clear_ble)
-            elif cmd == "__csv":
-                b.clicked.connect(self._export_ble_csv)
-            else:
-                b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
-            bar.addWidget(b)
-        self.wifi_dsp_lbl = QLabel("Cleanest 2.4G Ch: --")
-        self.wifi_dsp_lbl.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace;")
-        bar.addStretch(1)
-        bar.addWidget(self.wifi_dsp_lbl)
+        ]
+        for target, actions in ((scan_row, scan_actions), (util_row, util_actions)):
+            for label, cmd, obj in actions:
+                b = QPushButton(label)
+                if obj:
+                    b.setObjectName(obj)
+                if cmd == "__clear":
+                    b.clicked.connect(self._clear_ble)
+                elif cmd == "__csv":
+                    b.clicked.connect(self._export_ble_csv)
+                else:
+                    b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
+                target.addWidget(b)
+        scan_row.addStretch(1)
+        self.ble_dsp_lbl = QLabel("BLE Proximity DSP: Ready")
+        self.ble_dsp_lbl.setObjectName("ReadoutAccent")
+        util_row.addStretch(1)
+        util_row.addWidget(self.ble_dsp_lbl)
+        bar.addLayout(scan_row)
+        bar.addLayout(util_row)
         cl.addLayout(bar)
 
         self.ble_table = QTableWidget(0, 5)
         self.ble_table.setHorizontalHeaderLabels(["MAC", "Name", "RSSI (dBm)", "Type", "Raw Details"])
         self.ble_table.setSortingEnabled(True)
+        self.ble_table.horizontalHeader().setSortIndicatorShown(False)
         self.ble_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         cl.addWidget(self.ble_table, 2)
 
@@ -860,17 +1289,34 @@ class GhostCommandCenterWindow(QMainWindow):
         lay.setSpacing(10)
 
         # Rigol RSA-style instrument telemetry header
-        hdr_card, hdr_l = make_card("NRF24L01+PA+LNA 2.4 GHz Real-Time Spectrum Analyzer (SPI2)")
-        hdr_row = QHBoxLayout()
-        self.nrf_badge = QLabel("HW DEPENDENT / UNPROBED")
+        hdr_card, hdr_l = make_card("Dual NRF24L01+PA+LNA 2.4 GHz Real-Time Spectrum Analyzer (SPI2)")
+        hdr_row = QVBoxLayout()
+        hdr_row.setSpacing(6)
+        badge_row = QHBoxLayout()
+        badge_row.setSpacing(8)
+        self.nrf_badge = QLabel("R1 (CS10): UNPROBED")
         self.nrf_badge.setObjectName("BadgeSimulated")
-        hdr_row.addWidget(self.nrf_badge)
+        badge_row.addWidget(self.nrf_badge)
+        self.nrf2_badge = QLabel("R2 (CS41): UNPROBED")
+        self.nrf2_badge.setObjectName("BadgeSimulated")
+        badge_row.addWidget(self.nrf2_badge)
+        self.nrf_interf_badge = QLabel("ISM: CLEAN")
+        self.nrf_interf_badge.setObjectName("BadgeLive")
+        badge_row.addWidget(self.nrf_interf_badge)
+        badge_row.addStretch(1)
+        hdr_row.addLayout(badge_row)
         self.nrf_spec_readout = QLabel(
-            "Center: 2.4625 GHz   |   Span: 126.0 MHz (2.400 - 2.525 GHz)   |   Peak: --   |   Active Ch: 0"
+            "Center 2.4625 GHz   ·   Span 126.0 MHz   ·   Peak --   ·   Active Ch 0"
         )
-        self.nrf_spec_readout.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace; font-size: 11px;")
+        self.nrf_spec_readout.setObjectName("ReadoutAccent")
+        self.nrf_spec_readout.setWordWrap(True)
         hdr_row.addWidget(self.nrf_spec_readout)
-        hdr_row.addStretch(1)
+        self.nrf_band_readout = QLabel(
+            "Occupancy: --%   ·   BLE Adv (37/38/39): --/--/--%   ·   Best WiFi: CH --"
+        )
+        self.nrf_band_readout.setObjectName("Readout")
+        self.nrf_band_readout.setWordWrap(True)
+        hdr_row.addWidget(self.nrf_band_readout)
         hdr_l.addLayout(hdr_row)
         lay.addWidget(hdr_card)
 
@@ -884,8 +1330,8 @@ class GhostCommandCenterWindow(QMainWindow):
         body.addWidget(plot_card, 4)
 
         # Right: Rigol-style instrument control rail
-        ctrl_card, ctrl_l = make_card("Instrument Controls")
-        ctrl_card.setFixedWidth(250)
+        ctrl_card, ctrl_l = make_scroll_card("Instrument Controls")
+        ctrl_card.setFixedWidth(258)
 
         ctrl_l.addWidget(QLabel("Samples / Channel:"))
         self.nrf_samples_combo = QComboBox()
@@ -897,6 +1343,28 @@ class GhostCommandCenterWindow(QMainWindow):
         b_sweep.setObjectName("PrimaryBtn")
         b_sweep.clicked.connect(lambda: self._send_cmd(f"nrf24lab sweep {self.nrf_samples_combo.currentText()} fast"))
         ctrl_l.addWidget(b_sweep)
+
+        b_dualsweep = QPushButton("Dual Split-Band Sweep")
+        b_dualsweep.clicked.connect(lambda: self._send_cmd(f"nrf24lab dualsweep {self.nrf_samples_combo.currentText()}"))
+        ctrl_l.addWidget(b_dualsweep)
+
+        b_scan = QPushButton("Passive Band Scan")
+        b_scan.clicked.connect(lambda: self._send_cmd("nrf24lab scan"))
+        ctrl_l.addWidget(b_scan)
+
+        self.nrf_monitor_btn = QPushButton("Continuous Monitor: OFF")
+        self.nrf_monitor_btn.setCheckable(True)
+        self.nrf_monitor_btn.toggled.connect(self._toggle_nrf_monitor)
+        ctrl_l.addWidget(self.nrf_monitor_btn)
+
+        b_stop_spec = QPushButton("Stop Radio")
+        b_stop_spec.setObjectName("DangerBtn")
+        b_stop_spec.clicked.connect(self._stop_nrf_radio)
+        ctrl_l.addWidget(b_stop_spec)
+
+        self.nrf_dual_sweep_chk = QCheckBox("Dual Sweep Mode")
+        self.nrf_dual_sweep_chk.setChecked(True)
+        ctrl_l.addWidget(self.nrf_dual_sweep_chk)
 
         self.nrf_spec_live_btn = QPushButton("Live Sweep: OFF")
         self.nrf_spec_live_btn.setCheckable(True)
@@ -929,6 +1397,9 @@ class GhostCommandCenterWindow(QMainWindow):
 
         for label, cmd in [
             ("Inspect Registers", "nrf24lab diag"),
+            ("Dual Diag (R1+R2)", "nrf24lab diag all"),
+            ("RF Link Test (R1->R2)", "nrf24lab linktest"),
+            ("Dual Benchmark", "nrf24lab benchmark 100 all"),
             ("SPI2 Echo Diagnostic", "nrf24lab benchmark 100"),
             ("TFT Spectrum ON", "nrf24lab screen on"),
             ("TFT Spectrum OFF", "nrf24lab screen off"),
@@ -941,6 +1412,7 @@ class GhostCommandCenterWindow(QMainWindow):
         self.nrf_log = QPlainTextEdit()
         self.nrf_log.setReadOnly(True)
         self.nrf_log.setMaximumBlockCount(400)
+        self.nrf_log.setPlaceholderText("Register dumps and SPI2 diagnostics appear here…")
         ctrl_l.addWidget(self.nrf_log, 1)
 
         body.addWidget(ctrl_card)
@@ -956,7 +1428,7 @@ class GhostCommandCenterWindow(QMainWindow):
         hdr_card, hdr_l = make_card("NRF24L01+PA+LNA 2.4 GHz Waterfall Spectrogram (SDR# / RSA View)")
         hdr_row = QHBoxLayout()
         self.nrf_wf_readout = QLabel("Center: 2.4625 GHz   |   Span: 126.0 MHz   |   Sweeps: 0 / 120   |   Mode: IDLE")
-        self.nrf_wf_readout.setStyleSheet(f"color: {PALETTE['accent_cyan']}; font-family: 'Consolas', monospace; font-size: 11px;")
+        self.nrf_wf_readout.setObjectName("ReadoutAccent")
         hdr_row.addWidget(self.nrf_wf_readout)
         hdr_row.addStretch(1)
         hdr_l.addLayout(hdr_row)
@@ -980,8 +1452,8 @@ class GhostCommandCenterWindow(QMainWindow):
         body.addWidget(wf_card, 4)
 
         # Right: Waterfall control rail
-        ctrl_card, ctrl_l = make_card("Waterfall Controls")
-        ctrl_card.setFixedWidth(250)
+        ctrl_card, ctrl_l = make_scroll_card("Waterfall Controls")
+        ctrl_card.setFixedWidth(258)
 
         self.nrf_live_btn = QPushButton("Live Waterfall: OFF")
         self.nrf_live_btn.setCheckable(True)
@@ -992,6 +1464,20 @@ class GhostCommandCenterWindow(QMainWindow):
         b_once.setObjectName("PrimaryBtn")
         b_once.clicked.connect(lambda: self._send_cmd("nrf24lab sweep 25 fast"))
         ctrl_l.addWidget(b_once)
+
+        b_wf_scan = QPushButton("Passive Band Scan")
+        b_wf_scan.clicked.connect(lambda: self._send_cmd("nrf24lab scan"))
+        ctrl_l.addWidget(b_wf_scan)
+
+        self.nrf_wf_monitor_btn = QPushButton("Continuous Monitor: OFF")
+        self.nrf_wf_monitor_btn.setCheckable(True)
+        self.nrf_wf_monitor_btn.toggled.connect(self._toggle_nrf_monitor)
+        ctrl_l.addWidget(self.nrf_wf_monitor_btn)
+
+        b_wf_stop = QPushButton("Stop Radio")
+        b_wf_stop.setObjectName("DangerBtn")
+        b_wf_stop.clicked.connect(self._stop_nrf_radio)
+        ctrl_l.addWidget(b_wf_stop)
 
         self.nrf_wf_smooth_chk = QCheckBox("DSP Spectral Smoothing")
         self.nrf_wf_smooth_chk.setChecked(True)
@@ -1054,9 +1540,14 @@ class GhostCommandCenterWindow(QMainWindow):
         lay.setSpacing(10)
 
         cap_card, cap_l = make_card("NRF24 2.4 GHz Signal Capture & Protocol Decoder (GFSK / ShockBurst / BLE)")
-        cap_top = QHBoxLayout()
+        cap_top = QVBoxLayout()
+        cap_top.setSpacing(8)
+        setup_row = QHBoxLayout()
+        action_row = QHBoxLayout()
+        setup_row.setSpacing(8)
+        action_row.setSpacing(8)
 
-        cap_top.addWidget(QLabel("Preset:"))
+        setup_row.addWidget(QLabel("Preset:"))
         self.nrf_sniff_preset = QComboBox()
         self.nrf_sniff_preset.addItems([
             "Custom",
@@ -1068,70 +1559,92 @@ class GhostCommandCenterWindow(QMainWindow):
             "Wi-Fi Ch11 (CH 62)",
         ])
         self.nrf_sniff_preset.currentTextChanged.connect(self._apply_nrf_sniff_preset)
-        cap_top.addWidget(self.nrf_sniff_preset)
+        setup_row.addWidget(self.nrf_sniff_preset)
 
-        cap_top.addWidget(QLabel("Ch (0-125):"))
+        setup_row.addWidget(QLabel("Ch (0-125):"))
         self.nrf_sniff_ch = QSpinBox()
         self.nrf_sniff_ch.setRange(0, 125)
         self.nrf_sniff_ch.setValue(2)
-        cap_top.addWidget(self.nrf_sniff_ch)
+        setup_row.addWidget(self.nrf_sniff_ch)
 
-        cap_top.addWidget(QLabel("Rate:"))
+        setup_row.addWidget(QLabel("Ch2 (R2):"))
+        self.nrf_sniff_ch2 = QSpinBox()
+        self.nrf_sniff_ch2.setRange(0, 125)
+        self.nrf_sniff_ch2.setValue(26)
+        setup_row.addWidget(self.nrf_sniff_ch2)
+
+        setup_row.addWidget(QLabel("Rate:"))
         self.nrf_sniff_rate = QComboBox()
         self.nrf_sniff_rate.addItems(["1Mbps", "2Mbps", "250kbps"])
-        cap_top.addWidget(self.nrf_sniff_rate)
+        setup_row.addWidget(self.nrf_sniff_rate)
+        setup_row.addStretch(1)
+
+        self.nrf_sniff_status = QLabel("IDLE")
+        self.nrf_sniff_status.setObjectName("BadgeSimulated")
+        setup_row.addWidget(self.nrf_sniff_status)
 
         b_start = QPushButton("Start Capture")
         b_start.setObjectName("PrimaryBtn")
         b_start.clicked.connect(self._start_nrf_sniff)
-        cap_top.addWidget(b_start)
-
-        b_hop_ble = QPushButton("Hop BLE")
-        b_hop_ble.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop ble {self.nrf_sniff_rate.currentText()}"))
-        cap_top.addWidget(b_hop_ble)
-
-        b_hop_all = QPushButton("Hop All")
-        b_hop_all.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop all {self.nrf_sniff_rate.currentText()}"))
-        cap_top.addWidget(b_hop_all)
+        action_row.addWidget(b_start)
 
         b_stop = QPushButton("Stop Capture")
         b_stop.setObjectName("DangerBtn")
         b_stop.clicked.connect(lambda: self._send_cmd("nrf24lab stop"))
-        cap_top.addWidget(b_stop)
+        action_row.addWidget(b_stop)
 
-        b_clear = QPushButton("Clear")
-        b_clear.clicked.connect(self._clear_nrf_packets)
-        cap_top.addWidget(b_clear)
+        b_dual_sniff = QPushButton("Dual Sniff (R1+R2)")
+        b_dual_sniff.clicked.connect(self._start_nrf_dual_sniff)
+        action_row.addWidget(b_dual_sniff)
 
-        b_exp = QPushButton("Export CSV")
-        b_exp.clicked.connect(self._export_nrf_packets_csv)
-        cap_top.addWidget(b_exp)
+        b_hop_ble = QPushButton("Hop BLE")
+        b_hop_ble.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop ble {self.nrf_sniff_rate.currentText()}"))
+        action_row.addWidget(b_hop_ble)
 
-        b_pcap = QPushButton("Export PCAP")
-        b_pcap.clicked.connect(self._export_nrf_packets_pcap)
-        cap_top.addWidget(b_pcap)
+        b_hop_all = QPushButton("Hop All")
+        b_hop_all.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop all {self.nrf_sniff_rate.currentText()}"))
+        action_row.addWidget(b_hop_all)
 
-        cap_top.addStretch(1)
+        action_row.addStretch(1)
         self.nrf_pkt_count_lbl = QLabel("0 pkts")
-        self.nrf_pkt_count_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-family: 'Consolas', monospace;")
-        cap_top.addWidget(self.nrf_pkt_count_lbl)
+        self.nrf_pkt_count_lbl.setObjectName("Readout")
+        action_row.addWidget(self.nrf_pkt_count_lbl)
 
-        self.nrf_sniff_status = QLabel("IDLE")
-        self.nrf_sniff_status.setObjectName("BadgeSimulated")
-        cap_top.addWidget(self.nrf_sniff_status)
+        cap_top.addLayout(setup_row)
+        cap_top.addLayout(action_row)
         cap_l.addLayout(cap_top)
 
         flt_row = QHBoxLayout()
+        flt_row.setSpacing(8)
         flt_row.addWidget(QLabel("Filter:"))
         self.nrf_pkt_filter = QLineEdit()
         self.nrf_pkt_filter.setPlaceholderText("Filter by protocol, channel, ASCII, or hex...")
         self.nrf_pkt_filter.textChanged.connect(self._filter_nrf_packets)
-        flt_row.addWidget(self.nrf_pkt_filter)
+        flt_row.addWidget(self.nrf_pkt_filter, 1)
+        flt_row.addWidget(QLabel("Radio:"))
+        self.nrf_pkt_radio_filter = QComboBox()
+        self.nrf_pkt_radio_filter.addItems(["All Radios", "R1 (CS10)", "R2 (CS41)"])
+        self.nrf_pkt_radio_filter.currentTextChanged.connect(
+            lambda _: self._filter_nrf_packets(self.nrf_pkt_filter.text())
+        )
+        flt_row.addWidget(self.nrf_pkt_radio_filter)
+
+        b_clear = QPushButton("Clear")
+        b_clear.clicked.connect(self._clear_nrf_packets)
+        flt_row.addWidget(b_clear)
+
+        b_exp = QPushButton("Export CSV")
+        b_exp.clicked.connect(self._export_nrf_packets_csv)
+        flt_row.addWidget(b_exp)
+
+        b_pcap = QPushButton("Export PCAP")
+        b_pcap.clicked.connect(self._export_nrf_packets_pcap)
+        flt_row.addWidget(b_pcap)
         cap_l.addLayout(flt_row)
 
-        self.nrf_pkt_table = QTableWidget(0, 7)
+        self.nrf_pkt_table = QTableWidget(0, 8)
         self.nrf_pkt_table.setHorizontalHeaderLabels(
-            ["#", "Time", "Ch / Freq", "Rate", "Protocol Decode", "Address / Summary", "Raw Hex (32B)"]
+            ["#", "Time", "Ch / Freq", "Rate", "Protocol Decode", "Address / Summary", "Raw Hex (32B)", "Radio"]
         )
         self.nrf_pkt_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.nrf_pkt_table.horizontalHeader().setStretchLastSection(True)
@@ -1142,6 +1655,8 @@ class GhostCommandCenterWindow(QMainWindow):
         self.nrf_pkt_table.setColumnWidth(3, 68)
         self.nrf_pkt_table.setColumnWidth(4, 175)
         self.nrf_pkt_table.setColumnWidth(5, 240)
+        self.nrf_pkt_table.setColumnWidth(6, 220)
+        self.nrf_pkt_table.setColumnWidth(7, 52)
         self.nrf_pkt_table.itemSelectionChanged.connect(self._inspect_selected_nrf_packet)
         cap_l.addWidget(self.nrf_pkt_table, 3)
 
@@ -1150,7 +1665,6 @@ class GhostCommandCenterWindow(QMainWindow):
         insp_card, insp_l = make_card("Packet Hex / ASCII & Bitfield Inspector (Select a frame above)")
         self.nrf_pkt_inspector = QPlainTextEdit()
         self.nrf_pkt_inspector.setReadOnly(True)
-        self.nrf_pkt_inspector.setStyleSheet("font-family: 'Consolas', monospace; font-size: 11px;")
         self.nrf_pkt_inspector.setPlainText("Select any captured frame in the table above to inspect its 32-byte Hex + ASCII dump and decoded fields.")
         insp_l.addWidget(self.nrf_pkt_inspector)
         lay.addWidget(insp_card, 1)
@@ -1186,18 +1700,28 @@ class GhostCommandCenterWindow(QMainWindow):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(14, 14, 14, 14)
-        card, cl = make_card("Infrared / Sub-GHz / NFC Peripheral Controls")
+        card, cl = make_card("Infrared / Sub-GHz / NFC / GPS Peripheral Controls")
         badge = QLabel("EXTERNAL MODULES (HW DEPENDENT)")
         badge.setObjectName("BadgeSimulated")
         cl.addWidget(badge, alignment=Qt.AlignmentFlag.AlignLeft)
         row = QHBoxLayout()
-        for label, cmd in [("Check IR Pin Config", "irpin"), ("Run NFC Self-Test", "nfctest"), ("GPS Info", "gpsinfo -s")]:
+        for label, cmd in [
+            ("Check IR Pin Config", "irpin"),
+            ("Run NFC Self-Test", "nfctest"),
+            ("GPS Start", "gpsinfo"),
+            ("GPS Stop", "gpsinfo -s"),
+            ("GPS Pin", "gpspin"),
+            ("GPS Baud", "gpsbaud"),
+        ]:
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             row.addWidget(b)
+        row.addStretch(1)
         cl.addLayout(row)
         self.rf_misc_log = QPlainTextEdit()
         self.rf_misc_log.setReadOnly(True)
+        self.rf_misc_log.setMaximumBlockCount(2000)
+        self.rf_misc_log.setPlaceholderText("IR pin, NFC self-test and GPS module responses appear here…")
         cl.addWidget(self.rf_misc_log)
         lay.addWidget(card)
         return w
@@ -1208,7 +1732,8 @@ class GhostCommandCenterWindow(QMainWindow):
         lay.setContentsMargins(14, 14, 14, 14)
         card, cl = make_card("BadUSB & USB Host Keyboard Laboratory (GPIO19/20 Shared PHY)")
         warn = QLabel("WARNING: Activating BadUSB or USB Host Keyboard detaches Native USB-Serial-JTAG (COM5). Monitor over CP210x UART (COM6).")
-        warn.setStyleSheet(f"color: {PALETTE['accent_amber']}; font-weight: bold;")
+        warn.setObjectName("WarningText")
+        warn.setWordWrap(True)
         cl.addWidget(warn)
 
         self.badusb_confirm_chk = QCheckBox("Explicitly confirm active HID USB-OTG execution (--confirm)")
@@ -1227,9 +1752,12 @@ class GhostCommandCenterWindow(QMainWindow):
             else:
                 b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             row.addWidget(b)
+        row.addStretch(1)
         cl.addLayout(row)
         self.usb_log = QPlainTextEdit()
         self.usb_log.setReadOnly(True)
+        self.usb_log.setMaximumBlockCount(2000)
+        self.usb_log.setPlaceholderText("BadUSB script listings and USB HID status output appear here…")
         cl.addWidget(self.usb_log)
         lay.addWidget(card)
         return w
@@ -1249,9 +1777,12 @@ class GhostCommandCenterWindow(QMainWindow):
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             row.addWidget(b)
+        row.addStretch(1)
         cl.addLayout(row)
         self.storage_log = QPlainTextEdit()
         self.storage_log.setReadOnly(True)
+        self.storage_log.setMaximumBlockCount(2000)
+        self.storage_log.setPlaceholderText("SD card directory listings and PCAP capture state appear here…")
         cl.addWidget(self.storage_log)
         lay.addWidget(card)
         return w
@@ -1266,7 +1797,7 @@ class GhostCommandCenterWindow(QMainWindow):
             "Diagnostics stops active radios for bus self-tests)."
         )
         info_lbl.setWordWrap(True)
-        info_lbl.setStyleSheet(f"color: {PALETTE['text_secondary']}; font-size: 11px;")
+        info_lbl.setObjectName("HintText")
         cl.addWidget(info_lbl)
 
         row = QHBoxLayout()
@@ -1278,6 +1809,7 @@ class GhostCommandCenterWindow(QMainWindow):
             bp = QPushButton(f"Apply {pid}: {pname}")
             bp.clicked.connect(lambda _=False, i=pid: self._apply_profile(i))
             row.addWidget(bp)
+        row.addStretch(1)
         cl.addLayout(row)
 
         self.profile_table = QTableWidget(0, 4)
@@ -1304,9 +1836,12 @@ class GhostCommandCenterWindow(QMainWindow):
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             row.addWidget(b)
+        row.addStretch(1)
         cl.addLayout(row)
         self.health_log = QPlainTextEdit()
         self.health_log.setReadOnly(True)
+        self.health_log.setMaximumBlockCount(2000)
+        self.health_log.setPlaceholderText("FreeRTOS task, heap, filesystem and coredump telemetry appears here…")
         cl.addWidget(self.health_log)
         lay.addWidget(card)
         return w
@@ -1364,6 +1899,7 @@ class GhostCommandCenterWindow(QMainWindow):
         self.console_out = QPlainTextEdit()
         self.console_out.setReadOnly(True)
         self.console_out.setMaximumBlockCount(5000)
+        self.console_out.setPlaceholderText("Serial console output appears here. Try `help`, `temp json`, `scanap` or `selftest`…")
         cl.addWidget(self.console_out, 1)
 
         in_row = QHBoxLayout()
@@ -1392,20 +1928,23 @@ class GhostCommandCenterWindow(QMainWindow):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(14, 14, 14, 14)
-        card, cl = make_card("GhostESP Firmware Reference & God Mode V4 Notes")
+        card, cl = make_card("GhostESP Firmware Reference & God Mode V5 Notes")
         row = QHBoxLayout()
         for label, cmd in [("help", "help"), ("help godmode", "help godmode"), ("help wifi", "help wifi"), ("help ble", "help ble"), ("ghost version", "ghost version")]:
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, c=cmd: self._send_cmd(c))
             row.addWidget(b)
+        row.addStretch(1)
         cl.addLayout(row)
         self.help_log = QPlainTextEdit()
         self.help_log.setReadOnly(True)
+        self.help_log.setMaximumBlockCount(2000)
         self.help_log.setPlainText(
-            "GhostESP Command Center V4 (PySide6 Edition)\n"
+            "GhostESP Command Center V5 (PySide6 Edition)\n"
             "- Thread-safe serial transport with queued writes & WAL SQLite persistence\n"
+            "- Dual-NRF24L01+PA+LNA SPI2 spectrum analyzer, split-band sweep, dual-channel sniffer & linktest\n"
             "- Integrated ESP32-S3 Internal Die Temperature Monitor ([TEMP_JSON])\n"
-            "- Honest hardware gating for unplugged peripherals (NRF24, SD Card, Host SDR)\n"
+            "- Honest hardware gating for unplugged peripherals (NRF24 #1/#2, SD Card, Host SDR)\n"
             "- Explicit --confirm authorization guard on BadUSB execution\n"
         )
         cl.addWidget(self.help_log)
@@ -1460,6 +1999,13 @@ class GhostCommandCenterWindow(QMainWindow):
             self.kpi_psram.setText("-- MB")
             self.temp_now_lbl.setText("--.- C (OFFLINE)")
             self.sec_summary.setText("Rogue Detector: IDLE (OFFLINE) | Deauth Monitor: IDLE (OFFLINE)")
+            if self.nrf_live_timer.isActive() or self.nrf_live_btn.isChecked() or self.nrf_spec_live_btn.isChecked():
+                self._toggle_nrf_live_sweep(False)
+            self._set_nrf_monitor_ui(False)
+            self._set_nrf_badge(self.nrf_badge, "R1 (CS10): UNPROBED", "BadgeSimulated")
+            self._set_nrf_badge(self.nrf2_badge, "R2 (CS41): UNPROBED", "BadgeSimulated")
+            self._set_nrf_badge(self.nrf_interf_badge, "ISM: CLEAN", "BadgeLive")
+            self._update_dash_nrf_summary()
             self.db.end_session(self.session_id)
             self.session_id = None
             self.db.log_event("SYSTEM", "DISCONNECT", "INFO", message)
@@ -1468,6 +2014,15 @@ class GhostCommandCenterWindow(QMainWindow):
         for widget in (self.btn_connect, self.conn_badge):
             widget.style().unpolish(widget)
             widget.style().polish(widget)
+
+        if connected:
+            port_name = self.serial.current_port_name or "serial link"
+            self.dash_link_lbl.setText(f"●  LIVE — {port_name}")
+            self.dash_profile_lbl.setText("Profile list requested · session persisted to WAL")
+        else:
+            self.dash_link_lbl.setText("○  OFFLINE — no active session")
+            self.dash_profile_lbl.setText("Auto profile scan queued on connect")
+        self._update_nav_footer()
 
     def _send_cmd(self, cmd: str) -> None:
         if not self.serial.running:
@@ -1528,10 +2083,12 @@ class GhostCommandCenterWindow(QMainWindow):
             self._render_mirror_pixmap()
             return
 
-        if x2 < x1 or y2 < y1:
+        if x1 > x2 or y1 > y2 or x2 >= 800 or y2 >= 800:
             return
         w = x2 - x1 + 1
         h = y2 - y1 + 1
+        if w <= 0 or h <= 0 or w * h > 800 * 800:
+            return
         if x2 >= self.mirror_w or y2 >= self.mirror_h:
             new_w = max(self.mirror_w, x2 + 1)
             new_h = max(self.mirror_h, y2 + 1)
@@ -1541,8 +2098,9 @@ class GhostCommandCenterWindow(QMainWindow):
                 self.mirror_img.fill(QColor(PALETTE["bg_console"]))
 
         rgb = decode_mirror_pixels(cmd, w, h, payload, swap_bytes=self.mirror_swap)
+        if len(rgb) < w * h * 3:
+            return
         patch = QImage(rgb, w, h, w * 3, QImage.Format.Format_RGB888)
-        from PySide6.QtGui import QPainter
         painter = QPainter(self.mirror_img)
         painter.drawImage(x1, y1, patch)
         painter.end()
@@ -1666,7 +2224,6 @@ class GhostCommandCenterWindow(QMainWindow):
         self._send_cmd("badusb run builtin --confirm")
 
     def _on_serial_line_ui(self, raw_line: str) -> None:
-        from parsers import strip_ansi
         clean = strip_ansi(raw_line)
         self.console_out.appendPlainText(clean)
         if clean:
@@ -1692,7 +2249,7 @@ class GhostCommandCenterWindow(QMainWindow):
                 self.profile_log.appendPlainText(clean)
             if cmd in ("sd", "sd_config", "capture") or any(k in clean for k in ("SD", "PCAP", "/mnt")):
                 self.storage_log.appendPlainText(clean)
-            if cmd in ("irpin", "nfctest", "gpsinfo") or any(k in clean for k in ("IR", "NFC", "GPS")):
+            if cmd in ("irpin", "nfctest", "gpsinfo", "gpspin", "gpsbaud") or any(k in clean for k in ("IR", "NFC", "GPS", "NMEA")):
                 self.rf_misc_log.appendPlainText(clean)
             if cmd in ("badusb", "usbkbd") or any(k in clean for k in ("BadUSB", "USB", "usbkbd")):
                 self.usb_log.appendPlainText(clean)
@@ -1711,7 +2268,7 @@ class GhostCommandCenterWindow(QMainWindow):
         )
 
     @staticmethod
-    def _safe_float(val, default: float = 0.0) -> Optional[float]:
+    def _safe_float(val, default: float = 0.0) -> float | None:
         if val is None:
             return None
         try:
@@ -1724,10 +2281,25 @@ class GhostCommandCenterWindow(QMainWindow):
     def _safe_int(val, default: int = 0) -> int:
         if val is None:
             return default
+        if isinstance(val, bool):
+            return int(val)
+        if isinstance(val, float) and not math.isfinite(val):
+            return default
         try:
             return int(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
+
+    @staticmethod
+    def _set_nrf_badge(badge: QLabel, text: str, obj_name: str) -> None:
+        badge.setText(text)
+        badge.setObjectName(obj_name)
+        badge.style().unpolish(badge)
+        badge.style().polish(badge)
+
+    def _update_dash_nrf_summary(self) -> None:
+        if getattr(self, "dash_nrf_lbl", None) is not None:
+            self.dash_nrf_lbl.setText(f"NRF24 {self.nrf_badge.text()}  |  {self.nrf2_badge.text()}")
 
     def _dispatch_event(self, kind: str, d: dict) -> None:
         if kind == "temp_json":
@@ -1757,9 +2329,6 @@ class GhostCommandCenterWindow(QMainWindow):
             if d.get("valid"):
                 self.temp_points.append(c)
                 self._redraw_temp_chart()
-            if c > 75.0 and getattr(self, "alert_temp_chk", None) and self.alert_temp_chk.isChecked():
-                self._append_timeline("THERMAL_ALERT", "HIGH", f"ESP32-S3 Die Temp reached {c:.1f} C (> 75 C)")
-                self.status_bar.showMessage(f"ALERT: High Die Temp {c:.1f} C")
                 self.db.log_temp_sample(
                     c, f,
                     min_c if min_c is not None else c,
@@ -1767,10 +2336,14 @@ class GhostCommandCenterWindow(QMainWindow):
                     avg_c if avg_c is not None else c,
                     sram, psram,
                 )
+            if c > 75.0 and getattr(self, "alert_temp_chk", None) and self.alert_temp_chk.isChecked():
+                self._append_timeline("THERMAL_ALERT", "HIGH", f"ESP32-S3 Die Temp reached {c:.1f} C (> 75 C)")
+                self.status_bar.showMessage(f"ALERT: High Die Temp {c:.1f} C")
         elif kind == "temp_text":
-            self.kpi_temp.setText(f"{d['temp_c']:.1f} C")
-            self.temp_now_lbl.setText(f"{d['temp_c']:.1f} C ({d['temp_f']:.1f} F) [{d['band']}]")
-            self.temp_points.append(float(d["temp_c"]))
+            c = float(d["temp_c"])
+            self.kpi_temp.setText(f"{c:.1f} C")
+            self.temp_now_lbl.setText(f"{c:.1f} C ({d['temp_f']:.1f} F) [{d['band']}]")
+            self.temp_points.append(c)
             self._redraw_temp_chart()
             if c > 75.0 and getattr(self, "alert_temp_chk", None) and self.alert_temp_chk.isChecked():
                 self._append_timeline("THERMAL_ALERT", "HIGH", f"ESP32-S3 Die Temp reached {c:.1f} C (> 75 C)")
@@ -1779,18 +2352,54 @@ class GhostCommandCenterWindow(QMainWindow):
             self._upsert_wifi(d)
         elif kind == "ble_device":
             self._upsert_ble(d)
+        elif kind == "nrf24_status":
+            r1 = bool(d.get("r1"))
+            r2 = bool(d.get("r2"))
+            self._set_nrf_badge(self.nrf_badge, f"R1 (CS10): {'CONNECTED' if r1 else 'DISCONNECTED'}", "BadgeLive" if r1 else "BadgeOffline")
+            self._set_nrf_badge(self.nrf2_badge, f"R2 (CS41): {'CONNECTED' if r2 else 'DISCONNECTED'}", "BadgeLive" if r2 else "BadgeOffline")
+            self._update_dash_nrf_summary()
+        elif kind == "nrf24_dual_sweep":
+            r1 = bool(d.get("r1"))
+            r2 = bool(d.get("r2"))
+            self._set_nrf_badge(self.nrf_badge, f"R1 (CS10): {'CONNECTED' if r1 else 'DISCONNECTED'}", "BadgeLive" if r1 else "BadgeOffline")
+            self._set_nrf_badge(self.nrf2_badge, f"R2 (CS41): {'CONNECTED' if r2 else 'DISCONNECTED'}", "BadgeLive" if r2 else "BadgeOffline")
+            self._update_dash_nrf_summary()
+            msg = f"NRF24 Sweep [{d['mode']}] {d['elapsed_ms']} ms (R1={'ON' if r1 else 'OFF'}, R2={'ON' if r2 else 'OFF'})"
+            self.nrf_log.appendPlainText(msg)
+            self.status_bar.showMessage(msg)
+        elif kind == "nrf24_detect":
+            self._nrf_detect_seen_in_sweep = True
+            self._apply_ism_detection(d, log_alert=True)
+        elif kind == "nrf24_linktest":
+            msg = f"RF Link Test CH {d['channel']}: {d['rx']}/{d['sent']} ACKs ({d['ok_pct']:.1f}%)"
+            self.nrf_log.appendPlainText(msg)
+            self.status_bar.showMessage(msg)
+        elif kind == "wardrive_csv":
+            self._append_wardrive_row(d["row"])
         elif kind == "nrf24_line":
-            self.nrf_log.appendPlainText(d["text"])
-            if "UNRESPONSIVE" in d["text"]:
-                self.nrf_badge.setText("DISCONNECTED / UNPOWERED")
-                self.nrf_badge.setObjectName("BadgeOffline")
-            elif "RESPONSIVE" in d["text"]:
-                self.nrf_badge.setText("NRF24L01+ CONNECTED")
-                self.nrf_badge.setObjectName("BadgeLive")
-            self.nrf_badge.style().unpolish(self.nrf_badge)
-            self.nrf_badge.style().polish(self.nrf_badge)
+            txt = d["text"]
+            self.nrf_log.appendPlainText(txt)
+            is_r2 = any(tok in txt for tok in ("[RADIO 2]", "CS=41", "Radio #2", "Radio 2", "NRF24 #2"))
+            is_r1 = any(tok in txt for tok in ("[RADIO 1]", "CS=10", "Radio #1", "Radio 1", "NRF24 #1"))
+            targets: list[tuple[QLabel, str]] = []
+            if is_r1:
+                targets.append((self.nrf_badge, "R1 (CS10)"))
+            if is_r2:
+                targets.append((self.nrf2_badge, "R2 (CS41)"))
+            if not targets:
+                targets.append((self.nrf_badge, "R1 (CS10)"))
+            if "UNRESPONSIVE" in txt or "DUAL RADIO REQUIRED" in txt or "Neither Radio" in txt or "Radio 2 unresponsive" in txt:
+                for badge, prefix in targets:
+                    if "DUAL RADIO REQUIRED" in txt and badge is self.nrf_badge:
+                        continue
+                    self._set_nrf_badge(badge, f"{prefix}: DISCONNECTED", "BadgeOffline")
+            elif "RESPONSIVE" in txt:
+                for badge, prefix in targets:
+                    self._set_nrf_badge(badge, f"{prefix}: CONNECTED", "BadgeLive")
+            self._update_dash_nrf_summary()
         elif kind == "nrf24_sweep_start":
             self.sweep_bins.clear()
+            self._nrf_detect_seen_in_sweep = False
         elif kind == "nrf24_sweep_bin":
             ch = d["channel"]
             pct = d["activity_pct"]
@@ -1800,6 +2409,7 @@ class GhostCommandCenterWindow(QMainWindow):
             self.db.log_nrf24_bin(ch, d["freq_mhz"], pct)
             self._redraw_nrf_chart()
         elif kind == "nrf24_sweep_fast":
+            self._nrf_detect_seen_in_sweep = False
             for ch, pct in enumerate(d["bins"]):
                 self.sweep_bins[ch] = pct
                 if pct > self.nrf_peak_hold.get(ch, 0):
@@ -1810,6 +2420,25 @@ class GhostCommandCenterWindow(QMainWindow):
         elif kind == "nrf24_sweep_complete":
             row = [self.sweep_bins.get(c, 0) for c in range(126)]
             self.nrf_waterfall_history.append(row)
+            if not self._nrf_detect_seen_in_sweep:
+                peak_row = [self.nrf_peak_hold.get(c, 0) for c in range(126)]
+                cls_res = classify_ism_interference(row, peak_row)
+                ble_adv = cls_res["ble_adv"]
+                self._apply_ism_detection(
+                    {
+                        "active": cls_res["active_channels"],
+                        "occ_pct": cls_res["occupancy_pct"],
+                        "peak_ch": cls_res["peak_ch"],
+                        "peak_pct": cls_res["peak_val"],
+                        "ble37": ble_adv[37],
+                        "ble38": ble_adv[38],
+                        "ble39": ble_adv[39],
+                        "best_wifi": cls_res["best_wifi_ch"],
+                        "class": cls_res["class"],
+                    },
+                    log_alert=True,
+                )
+            self._nrf_detect_seen_in_sweep = False
             self._redraw_nrf_chart()
             self._redraw_nrf_waterfall()
         elif kind == "nrf24_sniff_state":
@@ -1825,6 +2454,7 @@ class GhostCommandCenterWindow(QMainWindow):
         elif kind == "nrf24_packet":
             self.nrf_pkt_counter += 1
             ts = time.strftime("%H:%M:%S")
+            radio_lbl = f"R{d.get('radio', 1)}"
             self.nrf_pkt_table.insertRow(0)
             vals = [
                 str(self.nrf_pkt_counter),
@@ -1834,13 +2464,14 @@ class GhostCommandCenterWindow(QMainWindow):
                 d["protocol"],
                 d["summary"],
                 d["hex"],
+                radio_lbl,
             ]
             for idx, val in enumerate(vals):
                 self.nrf_pkt_table.setItem(0, idx, QTableWidgetItem(val))
             while self.nrf_pkt_table.rowCount() > 300:
                 self.nrf_pkt_table.removeRow(self.nrf_pkt_table.rowCount() - 1)
             self.nrf_pkt_count_lbl.setText(f"{self.nrf_pkt_table.rowCount()} pkts")
-            if self.nrf_pkt_filter.text().strip():
+            if self.nrf_pkt_filter.text().strip() or self.nrf_pkt_radio_filter.currentIndex() != 0:
                 self._filter_nrf_packets(self.nrf_pkt_filter.text())
         elif kind == "profile_row":
             self._upsert_profile(d)
@@ -1858,13 +2489,15 @@ class GhostCommandCenterWindow(QMainWindow):
             self.deauth_table.insertRow(r)
             for idx, key in enumerate(("time_s", "frame_type", "transmitter", "receiver", "reason")):
                 self.deauth_table.setItem(r, idx, QTableWidgetItem(str(d[key])))
+            while self.deauth_table.rowCount() > 500:
+                self.deauth_table.removeRow(0)
             self.db.log_deauth_event(d["frame_type"], d["transmitter"], d["receiver"], d["reason"])
         elif kind == "timeline":
             self.db.log_event(d["subsystem"], "EVENT", d["severity"], d["details"])
             self._append_timeline(d["subsystem"], d["severity"], d["details"])
 
     @staticmethod
-    def _find_row_by_col0(tbl: QTableWidget, key: str) -> Optional[int]:
+    def _find_row_by_col0(tbl: QTableWidget, key: str) -> int | None:
         for r in range(tbl.rowCount()):
             it = tbl.item(r, 0)
             if it is not None and it.text() == key:
@@ -1942,12 +2575,27 @@ class GhostCommandCenterWindow(QMainWindow):
             elif d["result"] in ("WARNING", "HW REQUIRED"):
                 item.setForeground(QColor(PALETTE["accent_amber"]))
             self.selftest_table.setItem(r, c, item)
+        test_name = str(d.get("test", ""))
+        if "NRF24L01+ #1" in test_name or "CS10" in test_name:
+            if d["result"] == "PASS":
+                self._set_nrf_badge(self.nrf_badge, "R1 (CS10): CONNECTED", "BadgeLive")
+            else:
+                self._set_nrf_badge(self.nrf_badge, "R1 (CS10): DISCONNECTED", "BadgeOffline")
+            self._update_dash_nrf_summary()
+        elif "NRF24L01+ #2" in test_name or "CS41" in test_name:
+            if d["result"] == "PASS":
+                self._set_nrf_badge(self.nrf2_badge, "R2 (CS41): CONNECTED", "BadgeLive")
+            else:
+                self._set_nrf_badge(self.nrf2_badge, "R2 (CS41): DISCONNECTED", "BadgeOffline")
+            self._update_dash_nrf_summary()
 
     def _append_timeline(self, subsystem: str, severity: str, details: str) -> None:
         self.timeline_table.insertRow(0)
         ts = time.strftime("%H:%M:%S")
         for c, v in enumerate((ts, subsystem, severity, details)):
             self.timeline_table.setItem(0, c, QTableWidgetItem(v))
+        while self.timeline_table.rowCount() > 500:
+            self.timeline_table.removeRow(self.timeline_table.rowCount() - 1)
 
     def _redraw_temp_chart(self) -> None:
         self.temp_chart.ax.clear()
@@ -2050,6 +2698,9 @@ class GhostCommandCenterWindow(QMainWindow):
         ys = ys_s.tolist()
         top_ax.fill_between(xs, ys, 0, color=PALETTE["accent_cyan"], alpha=0.32)
         top_ax.plot(xs, ys, color=PALETTE["accent_cyan"], linewidth=1.3)
+        if self.nrf_peak_hold:
+            peaks = [self.nrf_peak_hold.get(c, 0) for c in xs]
+            top_ax.plot(xs, peaks, color=PALETTE["accent_amber"], linewidth=1.0, linestyle="--", alpha=0.85, label="Max-Hold")
         top_ax.set_ylim(0, 102)
         top_ax.set_xlim(0, 125)
         top_ax.grid(True, color=PALETTE["border_subtle"], linestyle="--", linewidth=0.5, alpha=0.6)
@@ -2103,6 +2754,72 @@ class GhostCommandCenterWindow(QMainWindow):
     def _reset_nrf_peak_hold(self) -> None:
         self.nrf_peak_hold.clear()
         self._redraw_nrf_chart()
+        self._redraw_nrf_waterfall()
+
+    def _set_nrf_monitor_ui(self, checked: bool) -> None:
+        for btn in (self.nrf_monitor_btn, self.nrf_wf_monitor_btn):
+            btn.blockSignals(True)
+            btn.setChecked(checked)
+            btn.setText("Continuous Monitor: ON" if checked else "Continuous Monitor: OFF")
+            btn.setObjectName("PrimaryBtn" if checked else "")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+            btn.blockSignals(False)
+
+    def _toggle_nrf_monitor(self, checked: bool) -> None:
+        if checked:
+            if not self.serial.running:
+                self._set_nrf_monitor_ui(False)
+                self._send_cmd("nrf24lab monitor")
+                return
+            self._set_nrf_monitor_ui(True)
+            if self.nrf_live_timer.isActive() or self.nrf_live_btn.isChecked() or self.nrf_spec_live_btn.isChecked():
+                self._toggle_nrf_live_sweep(False)
+            self._send_cmd("nrf24lab monitor")
+        else:
+            self._set_nrf_monitor_ui(False)
+            if self.serial.running:
+                self._send_cmd("nrf24lab stop")
+
+    def _stop_nrf_radio(self) -> None:
+        if self.nrf_live_timer.isActive() or self.nrf_live_btn.isChecked() or self.nrf_spec_live_btn.isChecked():
+            self._toggle_nrf_live_sweep(False)
+        self._set_nrf_monitor_ui(False)
+        self._send_cmd("nrf24lab stop")
+
+    def _apply_ism_detection(self, d: dict, log_alert: bool = True) -> None:
+        cls_name = str(d.get("class", "CLEAN")).upper()
+        occ = d.get("occ_pct", 0)
+        b37 = d.get("ble37", 0)
+        b38 = d.get("ble38", 0)
+        b39 = d.get("ble39", 0)
+        best_wifi = d.get("best_wifi", 1)
+        peak_ch = d.get("peak_ch", 0)
+        peak_pct = d.get("peak_pct", 0)
+
+        if cls_name == "CLEAN":
+            badge_txt, badge_obj = "ISM: CLEAN", "BadgeLive"
+        elif cls_name == "WIFI_CONGESTION":
+            badge_txt, badge_obj = "ISM: WIFI CONGESTION", "BadgeSimulated"
+        elif cls_name == "BLE_BURST":
+            badge_txt, badge_obj = "ISM: BLE BURST", "BadgeSimulated"
+        else:
+            badge_txt, badge_obj = "ISM: INTERFERENCE DETECTED", "BadgeOffline"
+
+        self._set_nrf_badge(self.nrf_interf_badge, badge_txt, badge_obj)
+        self.nrf_band_readout.setText(
+            f"Occupancy: {occ}%   ·   BLE Adv (37/38/39): {b37}/{b38}/{b39}%   ·   "
+            f"Best WiFi: CH {best_wifi}   ·   Class: {cls_name}"
+        )
+
+        if log_alert and cls_name in ("BROADBAND_INTERFERENCE", "NARROWBAND_CARRIER"):
+            details = (
+                f"{cls_name} detected (occ={occ}%, peak=CH {peak_ch} @ {peak_pct}%, "
+                f"best_wifi=CH {best_wifi})"
+            )
+            self.db.log_event("NRF24_ISM", "DETECT", "HIGH", details)
+            self._append_timeline("NRF24_ISM", "HIGH", details)
+            self.status_bar.showMessage(f"ISM ALERT: {details}")
 
     def _on_wf_gain_changed(self, val: int) -> None:
         self.nrf_wf_gain_lbl.setText(f"Contrast / Gain: {val / 10.0:.1f}x")
@@ -2140,14 +2857,16 @@ class GhostCommandCenterWindow(QMainWindow):
             ms = int(self.nrf_wf_interval.currentText().split()[0])
             self.nrf_live_timer.start(ms)
             if self.serial.running:
-                self._send_cmd("nrf24lab sweep 25 fast")
+                cmd = "nrf24lab dualsweep 25" if self.nrf_dual_sweep_chk.isChecked() else "nrf24lab sweep 25 fast"
+                self._send_cmd(cmd)
         else:
             self.nrf_live_timer.stop()
         self._redraw_nrf_waterfall()
 
     def _poll_nrf_sweep(self) -> None:
         if self.serial.running:
-            self._send_cmd("nrf24lab sweep 25 fast")
+            cmd = "nrf24lab dualsweep 25" if self.nrf_dual_sweep_chk.isChecked() else "nrf24lab sweep 25 fast"
+            self._send_cmd(cmd)
 
     def _apply_nrf_sniff_preset(self, text: str) -> None:
         presets = {
@@ -2170,6 +2889,14 @@ class GhostCommandCenterWindow(QMainWindow):
         rate = self.nrf_sniff_rate.currentText()
         self._send_cmd(f"nrf24lab sniff {ch} {rate}")
 
+    def _start_nrf_dual_sniff(self) -> None:
+        if self.nrf_live_btn.isChecked():
+            self._toggle_nrf_live_sweep(False)
+        ch1 = self.nrf_sniff_ch.value()
+        ch2 = self.nrf_sniff_ch2.value()
+        rate = self.nrf_sniff_rate.currentText()
+        self._send_cmd(f"nrf24lab dualsniff {ch1} {ch2} {rate}")
+
     def _clear_nrf_packets(self) -> None:
         self.nrf_pkt_table.setRowCount(0)
         self.nrf_pkt_counter = 0
@@ -2180,12 +2907,17 @@ class GhostCommandCenterWindow(QMainWindow):
 
     def _filter_nrf_packets(self, query: str) -> None:
         q = query.strip().lower()
+        rfilter = self.nrf_pkt_radio_filter.currentText() if getattr(self, "nrf_pkt_radio_filter", None) else "All Radios"
+        want_radio = "R1" if "R1" in rfilter else ("R2" if "R2" in rfilter else "")
         for r in range(self.nrf_pkt_table.rowCount()):
             row_txt = " ".join(
                 (self.nrf_pkt_table.item(r, c).text() if self.nrf_pkt_table.item(r, c) else "")
                 for c in range(self.nrf_pkt_table.columnCount())
             ).lower()
-            self.nrf_pkt_table.setRowHidden(r, bool(q and q not in row_txt))
+            radio_txt = self.nrf_pkt_table.item(r, 7).text() if self.nrf_pkt_table.item(r, 7) else ""
+            hide_q = bool(q and q not in row_txt)
+            hide_r = bool(want_radio and radio_txt != want_radio)
+            self.nrf_pkt_table.setRowHidden(r, hide_q or hide_r)
 
     def _inspect_selected_nrf_packet(self) -> None:
         rows = self.nrf_pkt_table.selectionModel().selectedRows()
@@ -2269,17 +3001,14 @@ class GhostCommandCenterWindow(QMainWindow):
             self.status_bar.showMessage("No saved temperature samples in SQLite DB to replay.")
             return
         self.temp_points.clear()
-        for r in reversed(rows):
+        for r in rows:
             self.temp_points.append(float(r["temp_c"]))
         self._redraw_temp_chart()
         self._switch_page(3)
         self.status_bar.showMessage(f"Replayed {len(self.temp_points)} temperature samples from DB.")
 
     def _replay_db_spectrum(self) -> None:
-        cur = self.db._conn.execute(
-            "SELECT channel, activity_pct FROM nrf24_sweeps ORDER BY id DESC LIMIT 126"
-        )
-        rows = cur.fetchall()
+        rows = self.db.get_latest_nrf24_sweep(126)
         if not rows:
             self.status_bar.showMessage("No saved NRF24 sweep bins in SQLite DB to replay.")
             return
@@ -2361,7 +3090,92 @@ class GhostCommandCenterWindow(QMainWindow):
             except OSError as exc:
                 QMessageBox.critical(self, "Export Error", f"Failed to export bundle: {exc}")
 
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showMaximized()
+        else:
+            self.showFullScreen()
+
+    def _close_wardrive_file(self) -> None:
+        self._wardrive_active = False
+
+    def _start_wardriving_ui(self) -> None:
+        if not self.serial.running:
+            QMessageBox.information(
+                self,
+                "Device Not Connected",
+                "Connect the ESP32-S3 over USB first to save wardriving logs to your laptop.\n"
+                "When running standalone without the app, GhostESP saves wardriving CSVs to the SD card.",
+            )
+            return
+        if self._wardrive_active:
+            QMessageBox.information(self, "Wardriving Active", f"Already logging to {self._wardrive_path}")
+            return
+
+        mode_idx = self.wd_mode_combo.currentIndex()
+        cmd_map = {
+            0: ("startwd", "startwd --stream", "wifi_wardrive.csv"),
+            1: ("blewardriving", "blewardriving --stream", "ble_wardrive.csv"),
+            2: ("dualwd", "dualwd --stream", "dual_wardrive.csv"),
+        }
+        base_cmd, stream_cmd, default_name = cmd_map.get(mode_idx, cmd_map[0])
+        save_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Choose Laptop Location for Wardriving CSV",
+            default_name,
+            "WiGLE CSV Files (*.csv);;All Files (*)",
+        )
+        if not save_path:
+            return
+
+        try:
+            with open(save_path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(
+                    "WigleWifi-1.4,appRelease=GhostESP-CommandCenter,model=GhostESP,"
+                    "release=v4,device=ESP32-S3,display=None,board=7Semi-ESP32-S3,brand=GhostESP\n"
+                    "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,"
+                    "AltitudeMeters,AccuracyMeters,Type\n"
+                )
+        except OSError as exc:
+            QMessageBox.critical(self, "Save Error", f"Could not open {save_path}: {exc}")
+            return
+
+        self._wardrive_active = True
+        self._wardrive_path = save_path
+        self._wardrive_mode = base_cmd
+        self._wardrive_rows = 0
+        self.dash_wd_lbl.setText(f"Wardriving ACTIVE ({base_cmd}) · 0 rows -> {save_path}")
+        self._send_cmd(stream_cmd)
+
+    def _stop_wardriving_ui(self) -> None:
+        stop_cmd = f"{self._wardrive_mode} -s" if self._wardrive_mode else "startwd -s"
+        if self.serial.running:
+            self._send_cmd(stop_cmd)
+        rows = self._wardrive_rows
+        path = self._wardrive_path
+        self._close_wardrive_file()
+        self._wardrive_mode = ""
+        if path:
+            self.dash_wd_lbl.setText(f"Wardriving STOPPED · {rows} rows saved to {path}")
+        else:
+            self.dash_wd_lbl.setText("Wardriving: IDLE (standalone ESP32 saves to SD card; connected app saves to laptop)")
+
+    def _append_wardrive_row(self, row: str) -> None:
+        if not self._wardrive_active or not self._wardrive_path:
+            return
+        try:
+            with open(self._wardrive_path, "a", encoding="utf-8", newline="") as fh:
+                fh.write(row.rstrip("\r\n") + "\n")
+            self._wardrive_rows += 1
+            self.dash_wd_lbl.setText(
+                f"Wardriving ACTIVE ({self._wardrive_mode}) · {self._wardrive_rows} rows -> {self._wardrive_path}"
+            )
+        except OSError as exc:
+            self._close_wardrive_file()
+            self.status_bar.showMessage(f"Wardriving CSV write error: {exc}")
+
     def closeEvent(self, event) -> None:
+        self._close_wardrive_file()
         self.temp_poll_timer.stop()
         self.nrf_live_timer.stop()
         self._profile_refresh_timer.stop()
@@ -2372,8 +3186,8 @@ class GhostCommandCenterWindow(QMainWindow):
 
 def main() -> int:
     app = QApplication(sys.argv)
-    win = GhostCommandCenterWindow()
-    win.show()
+    win = GhostCommandCenterWindow(db_path=_resolve_default_db_path())
+    win.showMaximized()
     return app.exec()
 
 

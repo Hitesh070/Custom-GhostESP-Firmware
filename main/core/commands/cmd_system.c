@@ -149,6 +149,7 @@ void handle_reboot(int argc, char **argv) {
 void handle_startwd(int argc, char **argv) {
     bool stop_flag = false;
     bool helper_mode = false;
+    bool stream_mode = false;
     char helper_channels_csv[192] = {0};
     bool helper_channels_set = false;
     uint16_t helper_hop_ms = 0;
@@ -161,6 +162,8 @@ void handle_startwd(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-s") == 0) {
             stop_flag = true;
+        } else if (strcmp(argv[i], "--stream") == 0) {
+            stream_mode = true;
         } else if (strcmp(argv[i], "--helper") == 0) {
             helper_mode = true;
         } else if (strcmp(argv[i], "--primary-channels") == 0) {
@@ -291,8 +294,10 @@ void handle_startwd(int argc, char **argv) {
 
         gps_manager_set_peer_gps_preferred(false);
         gps_manager_init(&g_gpsManager);
+        csv_set_host_stream(stream_mode);
         esp_err_t err = csv_file_open("wardriving");
         if (err != ESP_OK) {
+            csv_set_host_stream(false);
             glog("Failed to open CSV for wardriving\n");
             status_display_show_status("CSV Open Fail");
             if (!prefer_peer_only) {
@@ -346,12 +351,15 @@ void handle_startwd(int argc, char **argv) {
 #if !defined(CONFIG_IDF_TARGET_ESP32S2) && !defined(GHOSTESP_NO_NATIVE_BLE) && !defined(CONFIG_IDF_TARGET_ESP32P4)
 void handle_dualwd(int argc, char **argv) {
     bool stop_flag = false;
+    bool stream_mode = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "stop") == 0) {
             stop_flag = true;
+        } else if (strcmp(argv[i], "--stream") == 0) {
+            stream_mode = true;
         } else if (strcmp(argv[i], "start") != 0) {
-            glog("Usage: dualwd [start|-s]\n");
+            glog("Usage: dualwd [start|-s] [--stream]\n");
             return;
         }
     }
@@ -409,8 +417,10 @@ void handle_dualwd(int argc, char **argv) {
             gps_manager_deinit(&g_gpsManager);
         }
     }
+    csv_set_host_stream(stream_mode);
     esp_err_t err = csv_file_open("wardriving");
     if (err != ESP_OK) {
+        csv_set_host_stream(false);
         ble_set_suspend_allowed(true);
         if (dual_initialized_gps) {
             gps_manager_deinit(&g_gpsManager);

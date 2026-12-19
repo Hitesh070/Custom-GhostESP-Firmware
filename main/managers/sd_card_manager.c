@@ -542,7 +542,10 @@ static int choose_free_s3_sd_spi_host(const spi_bus_config_t *bus_config, int dm
   /* When Ethernet or NRF24 is configured on SPI3, prefer SPI2 for SD to avoid
    * stealing the host that Ethernet needs, which would force it onto SPI2
    * where the display is already initialized (causing Ethernet to fail). */
-#if defined(CONFIG_WITH_ETHERNET) || defined(CONFIG_HAS_NRF24)
+#if defined(CONFIG_HAS_NRF24) && (CONFIG_NRF24_SPI_HOST == 2)
+  /* NRF24 owns SPI2_HOST; never probe or initialize SPI2_HOST for SD. */
+  int preferred_hosts[] = { SPI3_HOST };
+#elif defined(CONFIG_WITH_ETHERNET) || defined(CONFIG_HAS_NRF24)
   int preferred_hosts[] = { SPI2_HOST, SPI3_HOST };
 #else
   int preferred_hosts[] = { SPI3_HOST, SPI2_HOST };
@@ -1181,7 +1184,7 @@ esp_err_t sd_card_init(void) {
     }
     sd_host_id = SPI2_HOST;
     host.slot = SPI2_HOST;
-#elif defined(CONFIG_WITH_ETHERNET) || defined(CONFIG_HAS_NRF24)
+#elif defined(CONFIG_WITH_ETHERNET) || (defined(CONFIG_HAS_NRF24) && (CONFIG_NRF24_SPI_HOST == 3))
     /* SPI3 is reserved for Ethernet/NRF24 on this config. Use SPI2 directly
      * (old pre-refactor behaviour) so we don't steal SPI3 from those peripherals.
      * INVALID_STATE means the bus is already up — reuse it. */

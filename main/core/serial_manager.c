@@ -1343,12 +1343,17 @@ int handle_serial_command(const char *input) {
     return result;
   }
   
-  char expanded_input[SERIAL_BUFFER_SIZE];
-  shell_expand_command(input, expanded_input, sizeof(expanded_input));
-  char input_copy[SERIAL_BUFFER_SIZE];
+  char *scratch = malloc(SERIAL_BUFFER_SIZE * 2);
+  if (!scratch) {
+    glog("Error: Out of memory\n");
+    return ESP_ERR_NO_MEM;
+  }
+  char *expanded_input = scratch;
+  char *input_copy = scratch + SERIAL_BUFFER_SIZE;
+  shell_expand_command(input, expanded_input, SERIAL_BUFFER_SIZE);
   size_t input_len = strlen(expanded_input);
-  if (input_len >= sizeof(input_copy)) {
-    input_len = sizeof(input_copy) - 1;
+  if (input_len >= SERIAL_BUFFER_SIZE) {
+    input_len = SERIAL_BUFFER_SIZE - 1;
   }
   memcpy(input_copy, expanded_input, input_len);
   input_copy[input_len] = '\0';
@@ -1380,6 +1385,7 @@ int handle_serial_command(const char *input) {
     }
     if (quote != '\0') {
       glog("Error: Missing closing quote\n");
+      free(scratch);
       return ESP_ERR_INVALID_ARG;
     }
     /* Advance past the delimiter before terminating the compacted token. If
@@ -1391,15 +1397,18 @@ int handle_serial_command(const char *input) {
 
   if (*p != '\0') {
     glog("Error: Too many command arguments (maximum 10)\n");
+    free(scratch);
     return ESP_ERR_INVALID_ARG;
   }
 
   if (argc == 0) {
+    free(scratch);
     return ESP_ERR_INVALID_ARG;
   }
 
   if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
     shell_print_command_help(argv[0]);
+    free(scratch);
     return ESP_OK;
   }
 
@@ -1408,10 +1417,12 @@ int handle_serial_command(const char *input) {
     // Add command to history before executing
     command_history_add(input);
     cmd_func(argc, argv);
+    free(scratch);
     return ESP_OK;
   } else {
     // Don't pollute history with typos and unknown commands
     handle_unknown_command(argv[0]);
+    free(scratch);
     return ESP_ERR_INVALID_ARG;
   }
 }

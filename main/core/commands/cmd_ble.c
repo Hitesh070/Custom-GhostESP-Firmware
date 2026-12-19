@@ -290,11 +290,14 @@ void handle_ble_detect_cmd(int argc, char **argv) {
 
 void handle_ble_wardriving(int argc, char **argv) {
     bool stop_flag = false;
+    bool stream_mode = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-s") == 0) {
             stop_flag = true;
             break;
+        } else if (strcmp(argv[i], "--stream") == 0) {
+            stream_mode = true;
         }
     }
 
@@ -327,8 +330,10 @@ void handle_ble_wardriving(int argc, char **argv) {
         }
 
         // Open CSV file for BLE wardriving
+        csv_set_host_stream(stream_mode);
         esp_err_t err = csv_file_open("ble_wardriving");
         if (err != ESP_OK) {
+            csv_set_host_stream(false);
             printf("Failed to open CSV file for BLE wardriving\n");
             status_display_show_status("CSV Open Fail");
             return;

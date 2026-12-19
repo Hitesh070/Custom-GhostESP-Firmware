@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import shutil
 import threading
-import time
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 
 import serial
 import serial.tools.list_ports
@@ -17,27 +17,27 @@ class GhostSerialTransceiver:
 
     def __init__(
         self,
-        on_line_callback: Optional[Callable[[str], None]] = None,
-        on_status_callback: Optional[Callable[[bool, str], None]] = None,
-        on_mirror_callback: Optional[Callable[[int, int, int, int, int, bytes], None]] = None,
+        on_line_callback: Callable[[str], None] | None = None,
+        on_status_callback: Callable[[bool, str], None] | None = None,
+        on_mirror_callback: Callable[[int, int, int, int, int, bytes], None] | None = None,
     ) -> None:
-        self.ser: Optional[serial.Serial] = None
+        self.ser: serial.Serial | None = None
         self.running = False
         self.auto_reconnect = False
-        self._rx_thread: Optional[threading.Thread] = None
-        self._tx_thread: Optional[threading.Thread] = None
+        self._rx_thread: threading.Thread | None = None
+        self._tx_thread: threading.Thread | None = None
         self._io_lock = threading.Lock()
-        self._tx_queue: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._tx_queue: queue.Queue[str | None] = queue.Queue()
         self.on_line = on_line_callback
         self.on_status = on_status_callback
         self.on_mirror = on_mirror_callback
-        self.current_port_name: Optional[str] = None
+        self.current_port_name: str | None = None
         self.current_baudrate: int = 115200
         self.rx_bytes = 0
         self.tx_bytes = 0
 
     @staticmethod
-    def list_available_ports() -> List[Dict[str, object]]:
+    def list_available_ports() -> list[dict[str, object]]:
         """Enumerate system COM/tty ports with ESP32-S3 likelihood scoring."""
         ports = []
         for p in serial.tools.list_ports.comports():
@@ -64,7 +64,7 @@ class GhostSerialTransceiver:
         dtr: bool = False,
         rts: bool = False,
         auto_reconnect: bool = False,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         """Open serial port and start background RX and TX worker threads."""
         self.disconnect()
         self.auto_reconnect = auto_reconnect
@@ -77,7 +77,7 @@ class GhostSerialTransceiver:
             )
             ser.dtr = dtr
             ser.rts = rts
-        except Exception as exc:
+        except (serial.SerialException, ValueError, OSError) as exc:
             msg = f"Failed to open {port}: {exc}"
             if self.on_status:
                 self.on_status(False, msg)
@@ -119,11 +119,9 @@ class GhostSerialTransceiver:
 
         with self._io_lock:
             if self.ser is not None:
-                try:
+                with contextlib.suppress(serial.SerialException, OSError):
                     if self.ser.is_open:
                         self.ser.close()
-                except Exception:
-                    pass
                 self.ser = None
 
         if was_running and self.on_status:
@@ -146,7 +144,7 @@ class GhostSerialTransceiver:
                 self.ser.dtr = dtr
                 self.ser.rts = rts
                 return True
-            except Exception:
+            except (serial.SerialException, OSError):
                 return False
 
     def _write_loop(self) -> None:
@@ -164,13 +162,15 @@ class GhostSerialTransceiver:
                         written = self.ser.write(payload)
                         self.ser.flush()
                         self.tx_bytes += int(written or len(payload))
-                    except Exception as exc:
+                    except (serial.SerialException, OSError) as exc:
+                        self.running = False
                         if self.on_status:
                             self.on_status(False, f"Serial TX Error: {exc}")
                         break
 
     def _read_loop(self) -> None:
         from parsers import extract_mirror_packets
+        max_rx_buffer = 512 * 1024
         buffer = bytearray()
         while self.running:
             chunk = b""
@@ -181,7 +181,7 @@ class GhostSerialTransceiver:
             try:
                 waiting = ser.in_waiting
                 chunk = ser.read(waiting if waiting > 0 else 1)
-            except Exception as exc:
+            except (serial.SerialException, OSError, TypeError) as exc:
                 self.running = False
                 if self.on_status:
                     self.on_status(False, f"Serial Disconnected: {exc}")
@@ -194,6 +194,8 @@ class GhostSerialTransceiver:
             if self.on_mirror:
                 for pkt in extract_mirror_packets(buffer):
                     self.on_mirror(*pkt)
+            if len(buffer) > max_rx_buffer:
+                del buffer[: len(buffer) - (256 * 1024)]
             # Only split text lines when not mid-binary mirror packet
             if b"PSEG" not in buffer:
                 text_buf = bytes(buffer).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
@@ -215,7 +217,7 @@ class GhostSerialTransceiver:
 class GhostSDRInterface:
     """Honest host-side SDR abstraction checking external CLI backends."""
 
-    def get_info(self) -> Dict[str, str]:
+    def get_info(self) -> dict[str, str]:
         has_rtl = shutil.which("rtl_power") is not None or shutil.which("rtl_test") is not None
         has_hackrf = shutil.which("hackrf_sweep") is not None or shutil.which("hackrf_info") is not None
         if has_hackrf:

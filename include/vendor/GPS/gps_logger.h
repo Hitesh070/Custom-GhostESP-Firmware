@@ -63,6 +63,8 @@ void csv_wifi_ap_log_commit(const char *bssid, int rssi, const char *ssid);
 esp_err_t csv_write_header(FILE *f);
 void get_next_csv_file_name(char *file_name_buffer, const char *base_name);
 int get_next_csv_file_index(const char *base_name);
+void csv_set_host_stream(bool enabled);
+bool csv_is_host_stream(void);
 esp_err_t csv_file_open(const char *base_file_name);
 bool csv_file_is_open(void);
 esp_err_t csv_write_data_to_buffer(wardriving_data_t *data);

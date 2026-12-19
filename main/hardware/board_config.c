@@ -1,4 +1,7 @@
 #include "hardware/board_config.h"
+#include "modules/nrf24_lab.h"
+#include "managers/nrf24_remote_manager.h"
+#include "managers/views/nrf24_analyzer_view.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -32,6 +35,7 @@ const char *board_periph_id_to_name(periph_id_t id) {
         case PERIPH_ID_SPI_FLASH:     return "SPI Flash";
         case PERIPH_ID_I2C0:          return "Primary I2C (I2C0)";
         case PERIPH_ID_SPI2_NRF24:    return "NRF24L01+ (SPI2)";
+        case PERIPH_ID_SPI2_NRF24_2:  return "NRF24L01+ #2 (SPI2)";
         case PERIPH_ID_SPI3_DISPLAY:  return "ST7735S TFT (SPI3)";
         case PERIPH_ID_UART1:         return "UART1 (Telemetry)";
         case PERIPH_ID_UART2:         return "UART2 (Expansion)";
@@ -302,20 +306,9 @@ void board_set_periph_presence(periph_id_t id, hw_presence_t presence, esp_err_t
 /* HARDWARE PRESENCE DETECTION PROBES                                        */
 /* ========================================================================= */
 
-hw_presence_t board_check_nrf24_presence(void) {
-    BOARD_LOCK();
-    if (s_periph_table[PERIPH_ID_SPI2_NRF24].presence != HW_PRESENCE_UNKNOWN) {
-        hw_presence_t st = s_periph_table[PERIPH_ID_SPI2_NRF24].presence;
-        BOARD_UNLOCK();
-        return st;
-    }
-    BOARD_UNLOCK();
-
-    ESP_LOGI(TAG, "Probing NRF24L01+ on SPI2 (MOSI=11, MISO=13, SCK=12, CS=10, CE=14)...");
-
-    /* Configure CSN pin as output */
+static void board_idle_nrf24_pins(void) {
     gpio_config_t cs_cfg = {
-        .pin_bit_mask = (1ULL << BOARD_PIN_RF_SPI_CS),
+        .pin_bit_mask = (1ULL << BOARD_PIN_RF_SPI_CS) | (1ULL << BOARD_PIN_RF2_SPI_CS),
         .mode = GPIO_MODE_OUTPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -323,10 +316,10 @@ hw_presence_t board_check_nrf24_presence(void) {
     };
     gpio_config(&cs_cfg);
     gpio_set_level(BOARD_PIN_RF_SPI_CS, 1);
+    gpio_set_level(BOARD_PIN_RF2_SPI_CS, 1);
 
-    /* Configure CE pin as output */
     gpio_config_t ce_cfg = {
-        .pin_bit_mask = (1ULL << BOARD_PIN_RF_CE),
+        .pin_bit_mask = (1ULL << BOARD_PIN_RF_CE) | (1ULL << BOARD_PIN_RF2_CE),
         .mode = GPIO_MODE_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -334,75 +327,40 @@ hw_presence_t board_check_nrf24_presence(void) {
     };
     gpio_config(&ce_cfg);
     gpio_set_level(BOARD_PIN_RF_CE, 0);
+    gpio_set_level(BOARD_PIN_RF2_CE, 0);
+}
 
-    /* Initialize SPI bus for NRF24 */
-    spi_bus_config_t bus_cfg = {
-        .mosi_io_num = BOARD_PIN_RF_SPI_MOSI,
-        .miso_io_num = BOARD_PIN_RF_SPI_MISO,
-        .sclk_io_num = BOARD_PIN_RF_SPI_SCK,
-        .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
-        .max_transfer_sz = 32,
-    };
-
-    esp_err_t err = spi_bus_initialize(BOARD_RF_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
-    bool bus_init_by_us = (err == ESP_OK);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "NRF24 SPI bus initialization failed: %s", esp_err_to_name(err));
-        board_set_periph_presence(PERIPH_ID_SPI2_NRF24, HW_PRESENCE_FAULT, err);
-        return HW_PRESENCE_FAULT;
-    }
-
-    spi_device_interface_config_t dev_cfg = {
-        .command_bits = 0,
-        .address_bits = 0,
-        .clock_speed_hz = BOARD_RF_SPI_CLOCK_HZ,
-        .mode = 0,
-        .spics_io_num = BOARD_PIN_RF_SPI_CS,
-        .queue_size = 1,
-    };
-
-    spi_device_handle_t dev = NULL;
-    err = spi_bus_add_device(BOARD_RF_SPI_HOST, &dev_cfg, &dev);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "NRF24 spi_bus_add_device failed: %s", esp_err_to_name(err));
-        if (bus_init_by_us) spi_bus_free(BOARD_RF_SPI_HOST);
-        board_set_periph_presence(PERIPH_ID_SPI2_NRF24, HW_PRESENCE_FAULT, err);
-        return HW_PRESENCE_FAULT;
-    }
-
-    /* Probe CONFIG register (0x00). Default reset value is 0x08 */
-    uint8_t tx[2] = { 0x00, 0xFF };
-    uint8_t rx[2] = { 0x00, 0x00 };
-    spi_transaction_t trans = {
-        .length = 16,
-        .tx_buffer = tx,
-        .rx_buffer = rx,
-    };
-
-    err = spi_device_polling_transmit(dev, &trans);
-    spi_bus_remove_device(dev);
-    if (bus_init_by_us) {
-        spi_bus_free(BOARD_RF_SPI_HOST);
-    }
-
-    hw_presence_t presence = HW_PRESENCE_DISCONNECTED;
-    if (err == ESP_OK) {
-        uint8_t config_val = rx[1];
-        ESP_LOGD(TAG, "NRF24 probe returned CONFIG=0x%02X (STATUS=0x%02X)", config_val, rx[0]);
-        /* Disconnected bus floats high (0xFF) or shorts low (0x00) */
-        if (config_val != 0x00 && config_val != 0xFF) {
-            presence = HW_PRESENCE_AVAILABLE;
-            ESP_LOGI(TAG, "NRF24L01+ hardware verified present (CONFIG=0x%02X)", config_val);
-        } else {
-            ESP_LOGW(TAG, "NRF24L01+ disconnected or unpowered (CONFIG=0x%02X)", config_val);
+static hw_presence_t board_check_nrf24_radio_presence(nrf24_radio_id_t radio_id, periph_id_t periph_id) {
+    if (nrf24_remote_manager_is_running() || nrf24_analyzer_view_is_running()) {
+        hw_presence_t cached = board_get_periph_presence(periph_id);
+        if (cached == HW_PRESENCE_UNKNOWN && radio_id == NRF24_RADIO_1) {
+            cached = HW_PRESENCE_AVAILABLE;
         }
-    } else {
-        ESP_LOGW(TAG, "NRF24 SPI polling failed: %s", esp_err_to_name(err));
+        return cached;
     }
 
-    board_set_periph_presence(PERIPH_ID_SPI2_NRF24, presence, err);
+    uint8_t cfg = 0xFF, st = 0xFF;
+    esp_err_t err = nrf24_lab_probe_presence(radio_id, &cfg, &st);
+    if (err == ESP_ERR_INVALID_STATE) {
+        return board_get_periph_presence(periph_id);
+    }
+
+    hw_presence_t presence = (err == ESP_OK) ? HW_PRESENCE_AVAILABLE : HW_PRESENCE_DISCONNECTED;
+    board_set_periph_presence(periph_id, presence, (err == ESP_OK) ? ESP_OK : ESP_ERR_NOT_FOUND);
     return presence;
+}
+
+hw_presence_t board_check_nrf24_presence(void) {
+    return board_check_nrf24_radio_presence(NRF24_RADIO_1, PERIPH_ID_SPI2_NRF24);
+}
+
+hw_presence_t board_check_nrf24_2_presence(void) {
+#ifdef CONFIG_HAS_NRF24_2
+    return board_check_nrf24_radio_presence(NRF24_RADIO_2, PERIPH_ID_SPI2_NRF24_2);
+#else
+    board_set_periph_presence(PERIPH_ID_SPI2_NRF24_2, HW_PRESENCE_DISABLED, ESP_OK);
+    return HW_PRESENCE_DISABLED;
+#endif
 }
 
 hw_presence_t board_check_i2c_presence(uint8_t addr) {
@@ -506,18 +464,18 @@ void board_dump_pinout_table(void) {
         else if (pin <= 20) loc = "Left Header";
         else loc = "Right Header";
 
-        char flag_buf[32] = {0};
-        if (p->flags & PIN_FLAG_PSRAM_BUS)     strcat(flag_buf, "PSRAM_BUS ");
-        if (p->flags & PIN_FLAG_USB_DEDICATED) strcat(flag_buf, "USB_OTG ");
-        if (p->flags & PIN_FLAG_INPUT_ONLY)    strcat(flag_buf, "INPUT_ONLY ");
-        if (p->flags & PIN_FLAG_STRAPPING)     strcat(flag_buf, "STRAPPING ");
-        if (p->flags & PIN_FLAG_LOCKED)        strcat(flag_buf, "LOCKED ");
-        if (p->flags & PIN_FLAG_BIDIR)         strcat(flag_buf, "BI-DIR ");
-        else if (p->flags & PIN_FLAG_OUTPUT)   strcat(flag_buf, "OUTPUT ");
-        else if (p->flags & PIN_FLAG_INPUT)    strcat(flag_buf, "INPUT ");
+        char flag_buf[96] = {0};
+        if (p->flags & PIN_FLAG_PSRAM_BUS)     strlcat(flag_buf, "PSRAM_BUS ", sizeof(flag_buf));
+        if (p->flags & PIN_FLAG_USB_DEDICATED) strlcat(flag_buf, "USB_OTG ", sizeof(flag_buf));
+        if (p->flags & PIN_FLAG_INPUT_ONLY)    strlcat(flag_buf, "INPUT_ONLY ", sizeof(flag_buf));
+        if (p->flags & PIN_FLAG_STRAPPING)     strlcat(flag_buf, "STRAPPING ", sizeof(flag_buf));
+        if (p->flags & PIN_FLAG_LOCKED)        strlcat(flag_buf, "LOCKED ", sizeof(flag_buf));
+        if (p->flags & PIN_FLAG_BIDIR)         strlcat(flag_buf, "BI-DIR ", sizeof(flag_buf));
+        else if (p->flags & PIN_FLAG_OUTPUT)   strlcat(flag_buf, "OUTPUT ", sizeof(flag_buf));
+        else if (p->flags & PIN_FLAG_INPUT)    strlcat(flag_buf, "INPUT ", sizeof(flag_buf));
 
         if (flag_buf[0] == '\0') {
-            strcpy(flag_buf, "FREE / UNUSED");
+            strlcpy(flag_buf, "FREE / UNUSED", sizeof(flag_buf));
         }
 
         ESP_LOGI(TAG, " %4d | %-12s | %-20s | %-24s | %s",
@@ -669,6 +627,26 @@ esp_err_t board_init(void) {
                                                     (1ULL << BOARD_PIN_RF_CE);
     s_periph_table[PERIPH_ID_SPI2_NRF24].presence = HW_PRESENCE_UNKNOWN;
 
+    /* Second RF Radio on Shared SPI2: NRF24L01+ #2 (CSN=41, CE=42) */
+    s_pin_registry[BOARD_PIN_RF2_SPI_CS].owner = PERIPH_ID_SPI2_NRF24_2;
+    s_pin_registry[BOARD_PIN_RF2_SPI_CS].owner_name = "NRF24 #2 CSN";
+    s_pin_registry[BOARD_PIN_RF2_SPI_CS].flags = PIN_FLAG_OUTPUT | PIN_FLAG_PULLUP;
+    s_pin_registry[BOARD_PIN_RF2_SPI_CS].is_allocated = true;
+
+    s_pin_registry[BOARD_PIN_RF2_CE].owner = PERIPH_ID_SPI2_NRF24_2;
+    s_pin_registry[BOARD_PIN_RF2_CE].owner_name = "NRF24 #2 CE";
+    s_pin_registry[BOARD_PIN_RF2_CE].flags = PIN_FLAG_OUTPUT;
+    s_pin_registry[BOARD_PIN_RF2_CE].is_allocated = true;
+
+    s_periph_table[PERIPH_ID_SPI2_NRF24_2].id = PERIPH_ID_SPI2_NRF24_2;
+    s_periph_table[PERIPH_ID_SPI2_NRF24_2].name = "NRF24L01+ #2 (SPI2)";
+    s_periph_table[PERIPH_ID_SPI2_NRF24_2].pin_mask = (1ULL << BOARD_PIN_RF2_SPI_CS) |
+                                                      (1ULL << BOARD_PIN_RF2_CE) |
+                                                      (1ULL << BOARD_PIN_RF_SPI_MOSI) |
+                                                      (1ULL << BOARD_PIN_RF_SPI_SCK) |
+                                                      (1ULL << BOARD_PIN_RF_SPI_MISO);
+    s_periph_table[PERIPH_ID_SPI2_NRF24_2].presence = HW_PRESENCE_UNKNOWN;
+
     /* Dedicated Display SPI (SPI3): 1.8" ST7735S TFT */
     s_pin_registry[BOARD_PIN_DISP_CS].owner = PERIPH_ID_SPI3_DISPLAY;
     s_pin_registry[BOARD_PIN_DISP_CS].owner_name = "ST7735S CS";
@@ -704,36 +682,57 @@ esp_err_t board_init(void) {
                                                       (1ULL << BOARD_PIN_DISP_SCK);
     s_periph_table[PERIPH_ID_SPI3_DISPLAY].presence = HW_PRESENCE_UNKNOWN;
 
-    /* UART1: GPIO 43 (TX), GPIO 44 (RX) */
+    /* UART0 Console: GPIO 43 (TX), GPIO 44 (RX) */
     s_pin_registry[BOARD_PIN_UART1_TX].owner = PERIPH_ID_UART1;
-    s_pin_registry[BOARD_PIN_UART1_TX].owner_name = "UART1 TX";
+    s_pin_registry[BOARD_PIN_UART1_TX].owner_name = "Console TX (UART0)";
     s_pin_registry[BOARD_PIN_UART1_TX].flags = PIN_FLAG_OUTPUT;
     s_pin_registry[BOARD_PIN_UART1_TX].is_allocated = true;
 
     s_pin_registry[BOARD_PIN_UART1_RX].owner = PERIPH_ID_UART1;
-    s_pin_registry[BOARD_PIN_UART1_RX].owner_name = "UART1 RX";
+    s_pin_registry[BOARD_PIN_UART1_RX].owner_name = "Console RX (UART0)";
     s_pin_registry[BOARD_PIN_UART1_RX].flags = PIN_FLAG_INPUT;
     s_pin_registry[BOARD_PIN_UART1_RX].is_allocated = true;
 
     s_periph_table[PERIPH_ID_UART1].id = PERIPH_ID_UART1;
-    s_periph_table[PERIPH_ID_UART1].name = "UART1 Telemetry";
+    s_periph_table[PERIPH_ID_UART1].name = "Console UART0 (TX43/RX44)";
     s_periph_table[PERIPH_ID_UART1].pin_mask = (1ULL << BOARD_PIN_UART1_TX) | (1ULL << BOARD_PIN_UART1_RX);
     s_periph_table[PERIPH_ID_UART1].presence = HW_PRESENCE_AVAILABLE;
 
-    /* UART2: GPIO 17 (TX), GPIO 18 (RX) */
+    /* UART2 / GPS / CC1101 Expansion: GPIO 17 (TX / CC1101 CSN), GPIO 18 (GPS RX) */
     s_pin_registry[BOARD_PIN_UART2_TX].owner = PERIPH_ID_UART2;
-    s_pin_registry[BOARD_PIN_UART2_TX].owner_name = "UART2 TX";
-    s_pin_registry[BOARD_PIN_UART2_TX].flags = PIN_FLAG_OUTPUT;
+    s_pin_registry[BOARD_PIN_UART2_TX].owner_name = "UART2 TX / CC1101 CSN";
+    s_pin_registry[BOARD_PIN_UART2_TX].flags = PIN_FLAG_OUTPUT | PIN_FLAG_SHARED_BUS;
     s_pin_registry[BOARD_PIN_UART2_TX].is_allocated = true;
 
     s_pin_registry[BOARD_PIN_UART2_RX].owner = PERIPH_ID_UART2;
+#ifdef CONFIG_HAS_GPS
+    if (BOARD_PIN_GPS_RX == BOARD_PIN_UART2_RX) {
+        s_pin_registry[BOARD_PIN_UART2_RX].owner_name = "GPS RX (NEO-6M)";
+        s_pin_registry[BOARD_PIN_UART2_RX].flags = PIN_FLAG_INPUT | PIN_FLAG_SHARED_BUS;
+    } else {
+        s_pin_registry[BOARD_PIN_UART2_RX].owner_name = "UART2 RX";
+        s_pin_registry[BOARD_PIN_UART2_RX].flags = PIN_FLAG_INPUT;
+        if (board_pin_is_valid(BOARD_PIN_GPS_RX)) {
+            s_pin_registry[BOARD_PIN_GPS_RX].owner = PERIPH_ID_UART2;
+            s_pin_registry[BOARD_PIN_GPS_RX].owner_name = "GPS RX (NEO-6M)";
+            s_pin_registry[BOARD_PIN_GPS_RX].flags = PIN_FLAG_INPUT | PIN_FLAG_SHARED_BUS;
+            s_pin_registry[BOARD_PIN_GPS_RX].is_allocated = true;
+        }
+    }
+#else
     s_pin_registry[BOARD_PIN_UART2_RX].owner_name = "UART2 RX";
     s_pin_registry[BOARD_PIN_UART2_RX].flags = PIN_FLAG_INPUT;
+#endif
     s_pin_registry[BOARD_PIN_UART2_RX].is_allocated = true;
 
     s_periph_table[PERIPH_ID_UART2].id = PERIPH_ID_UART2;
-    s_periph_table[PERIPH_ID_UART2].name = "UART2 Expansion";
+    s_periph_table[PERIPH_ID_UART2].name = "UART2 / GPS Expansion";
     s_periph_table[PERIPH_ID_UART2].pin_mask = (1ULL << BOARD_PIN_UART2_TX) | (1ULL << BOARD_PIN_UART2_RX);
+#ifdef CONFIG_HAS_GPS
+    if (board_pin_is_valid(BOARD_PIN_GPS_RX)) {
+        s_periph_table[PERIPH_ID_UART2].pin_mask |= (1ULL << BOARD_PIN_GPS_RX);
+    }
+#endif
     s_periph_table[PERIPH_ID_UART2].presence = HW_PRESENCE_UNKNOWN;
 
     /* Onboard WS2812B NeoPixel RGB LED: GPIO 48 */
@@ -749,6 +748,12 @@ esp_err_t board_init(void) {
 
     s_board_initialized = true;
     BOARD_UNLOCK();
+
+    /* Boot CSN/CE idle guard & non-destructive dual-radio probe */
+    board_idle_nrf24_pins();
+    (void)board_check_nrf24_presence();
+    (void)board_check_nrf24_2_presence();
+    board_idle_nrf24_pins();
 
     ESP_LOGI(TAG, "Initialized %s HAL (God Mode V2 Authority)", BOARD_TARGET_NAME);
     return ESP_OK;

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import math
-from typing import Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 import numpy as np
-
 
 _HANNING_5 = np.array([0.08, 0.22, 0.40, 0.22, 0.08], dtype=np.float64)
 
@@ -176,3 +175,94 @@ def recommend_wifi_channel(aps: Iterable[dict]) -> tuple[int, float]:
                 scores[cand] += weight * overlap
     best = min(scores, key=lambda c: scores[c])
     return best, round(scores[best], 1)
+
+
+def _normalize_bins_126(bins: Sequence[float]) -> np.ndarray:
+    """Coerce an arbitrary sequence into a finite (126,) float64 array in [0, 100]."""
+    try:
+        arr = np.asarray(list(bins), dtype=np.float64)
+    except (TypeError, ValueError):
+        return np.zeros(126, dtype=np.float64)
+    if arr.ndim != 1 or arr.shape != (126,):
+        flat = arr.ravel() if arr.size > 0 else np.zeros(0, dtype=np.float64)
+        padded = np.zeros(126, dtype=np.float64)
+        n = min(len(flat), 126)
+        if n > 0:
+            padded[:n] = flat[:n]
+        arr = padded
+    arr = np.nan_to_num(arr, nan=0.0, posinf=100.0, neginf=0.0)
+    return np.clip(arr, 0.0, 100.0)
+
+
+def classify_ism_interference(
+    bins_126: Sequence[float],
+    peak_hold_126: Sequence[float] | None = None,
+) -> dict[str, object]:
+    """Passive, defensive 2.4 GHz ISM band activity & interference classifier.
+
+    Purely analytical (read-only) classification over 126 1-MHz NRF24 bins (2400..2525 MHz).
+    """
+    arr = _normalize_bins_126(bins_126)
+    ph_arr = _normalize_bins_126(peak_hold_126) if peak_hold_126 is not None else arr
+
+    active_channels = int(np.sum(arr >= 25.0))
+    occupancy_pct = round(active_channels * 100.0 / 126.0, 1)
+
+    # BLE primary advertising channels: 37 (2402 MHz -> ch 2), 38 (2426 MHz -> ch 26), 39 (2480 MHz -> ch 80)
+    ble_adv: dict[int, float] = {
+        37: round(float(arr[2]), 1),
+        38: round(float(arr[26]), 1),
+        39: round(float(arr[80]), 1),
+    }
+
+    # 802.11 2.4 GHz Wi-Fi channels 1..14 (+/-10 MHz passband around center frequency)
+    wifi_loads: dict[int, float] = {}
+    for wch in range(1, 15):
+        center = 84 if wch == 14 else 12 + 5 * (wch - 1)
+        lo = max(0, center - 10)
+        hi = min(126, center + 11)
+        wifi_loads[wch] = round(float(np.mean(arr[lo:hi])), 1)
+
+    best_wifi_ch = min((1, 6, 11), key=lambda c: wifi_loads[c])
+    peak_ch = int(np.argmax(arr))
+    peak_val = round(float(arr[peak_ch]), 1)
+    peak_hold_max = round(float(np.max(ph_arr)), 1)
+
+    ble_max = max(ble_adv.values())
+    wifi_primary_max = max(wifi_loads[c] for c in (1, 6, 11))
+    wifi_any_max = max(wifi_loads.values())
+    wifi_contrast = wifi_primary_max - wifi_loads[best_wifi_ch]
+    high_bins = int(np.sum(arr >= 70.0))
+
+    if active_channels >= 50:
+        ism_class = "BROADBAND_INTERFERENCE"
+    elif (
+        peak_val >= 70.0
+        and high_bins <= 8
+        and wifi_primary_max < 35.0
+        and (ble_max < 50.0 or peak_ch not in (2, 26, 80))
+    ):
+        ism_class = "NARROWBAND_CARRIER"
+    elif ble_max >= 40.0 and wifi_primary_max < 35.0 and active_channels <= 20:
+        ism_class = "BLE_BURST"
+    elif active_channels >= 40 and (wifi_primary_max < 30.0 or wifi_contrast < 15.0):
+        # Wideband / flat occupancy across >=40 bins without a localized Wi-Fi peak
+        ism_class = "BROADBAND_INTERFERENCE"
+    elif wifi_primary_max >= 30.0 or (active_channels >= 15 and wifi_any_max >= 25.0):
+        ism_class = "WIFI_CONGESTION"
+    elif peak_val >= 70.0 and high_bins <= 10:
+        ism_class = "NARROWBAND_CARRIER"
+    else:
+        ism_class = "CLEAN"
+
+    return {
+        "class": ism_class,
+        "active_channels": active_channels,
+        "occupancy_pct": occupancy_pct,
+        "ble_adv": ble_adv,
+        "wifi_loads": wifi_loads,
+        "best_wifi_ch": best_wifi_ch,
+        "peak_ch": peak_ch,
+        "peak_val": peak_val,
+        "peak_hold_max": peak_hold_max,
+    }

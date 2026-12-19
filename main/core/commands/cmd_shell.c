@@ -755,18 +755,34 @@ void handle_tail_cmd(int argc, char **argv) {
     if (requested < 1 || requested > 32) { glog("tail: lines must be 1-32\n"); return; }
     bool suspended = false;
     if (!sd_card_jit_begin(&suspended, false)) { glog("tail: SD unavailable\n"); return; }
-    char path[256]; shell_file_path(argv[1], path, sizeof(path));
+    char *path = malloc(256);
+    if (!path) { glog("tail: out of memory\n"); sd_card_jit_end(suspended); return; }
+    shell_file_path(argv[1], path, 256);
     FILE *file = fopen(path, "r");
-    if (!file) { glog("tail: %s: %s\n", path, strerror(errno)); sd_card_jit_end(suspended); return; }
-    char lines[32][256]; int count = 0; char line[256];
-    while (fgets(line, sizeof(line), file)) {
+    if (!file) { glog("tail: %s: %s\n", path, strerror(errno)); free(path); sd_card_jit_end(suspended); return; }
+    free(path);
+    char (*lines)[256] = calloc((size_t)requested, sizeof(*lines));
+    char *line = malloc(256);
+    if (!lines || !line) {
+        free(lines);
+        free(line);
+        fclose(file);
+        sd_card_jit_end(suspended);
+        glog("tail: out of memory\n");
+        return;
+    }
+    int count = 0;
+    while (fgets(line, 256, file)) {
         strncpy(lines[count % requested], line, sizeof(lines[0]) - 1);
         lines[count % requested][sizeof(lines[0]) - 1] = '\0';
         count++;
     }
     int start = count > requested ? count - requested : 0;
     for (int i = start; i < count; ++i) glog("%s", lines[i % requested]);
-    fclose(file); sd_card_jit_end(suspended);
+    free(line);
+    free(lines);
+    fclose(file);
+    sd_card_jit_end(suspended);
 }
 
 void handle_grep_cmd(int argc, char **argv) {
@@ -787,17 +803,22 @@ void handle_source_cmd(int argc, char **argv) {
     if (source_depth >= 4) { glog("source: max nesting depth reached\n"); return; }
     bool suspended = false;
     if (!sd_card_jit_begin(&suspended, false)) { glog("source: SD unavailable\n"); return; }
-    char path[256]; shell_file_path(argv[1], path, sizeof(path));
+    char *path = malloc(256);
+    if (!path) { glog("source: out of memory\n"); sd_card_jit_end(suspended); return; }
+    shell_file_path(argv[1], path, 256);
     FILE *file = fopen(path, "r");
-    if (!file) { glog("source: %s: %s\n", path, strerror(errno)); sd_card_jit_end(suspended); return; }
-    char line[512];
+    if (!file) { glog("source: %s: %s\n", path, strerror(errno)); free(path); sd_card_jit_end(suspended); return; }
+    free(path);
+    char *line = malloc(512);
+    if (!line) { fclose(file); sd_card_jit_end(suspended); glog("source: out of memory\n"); return; }
     source_depth++;
-    while (fgets(line, sizeof(line), file)) {
+    while (fgets(line, 512, file)) {
         line[strcspn(line, "\r\n")] = '\0';
         char *p = line; while (isspace((unsigned char)*p)) p++;
         if (*p && *p != '#') handle_serial_command(p);
     }
     source_depth--;
+    free(line);
     fclose(file); sd_card_jit_end(suspended);
 }
 

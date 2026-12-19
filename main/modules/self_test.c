@@ -1,7 +1,9 @@
 #include "modules/self_test.h"
 #include "hardware/board_config.h"
+#include "managers/gps_manager.h"
 #include "managers/sd_card_manager.h"
 #include "modules/temp_monitor.h"
+#include "sdkconfig.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "core/serial_manager.h"
@@ -76,12 +78,18 @@ void self_test_run_all(void) {
              result_to_str(i2c_res));
     }
 
-    /* 5. Dedicated RF SPI2 Bus (NRF24) */
+    /* 5. Dedicated RF SPI2 Bus (Dual NRF24) */
     hw_presence_t nrf_st = board_check_nrf24_presence();
     test_result_t nrf_res = (nrf_st == HW_PRESENCE_AVAILABLE) ? TEST_RESULT_PASS : TEST_RESULT_HW_DEPENDENT;
     if (nrf_res == TEST_RESULT_HW_DEPENDENT) hw_req_cnt++;
-    glog(" RF Front-End| NRF24L01+ on SPI2 (CS10)    | %-11s | %s\n",
+    glog(" RF Front-End| NRF24L01+ #1 on SPI2 (CS10) | %-11s | %s\n",
          result_to_str(nrf_res), board_hw_presence_to_str(nrf_st));
+
+    hw_presence_t nrf2_st = board_check_nrf24_2_presence();
+    test_result_t nrf2_res = (nrf2_st == HW_PRESENCE_AVAILABLE) ? TEST_RESULT_PASS : TEST_RESULT_HW_DEPENDENT;
+    if (nrf2_res == TEST_RESULT_HW_DEPENDENT) hw_req_cnt++;
+    glog(" RF Front-End| NRF24L01+ #2 on SPI2 (CS41) | %-11s | %s\n",
+         result_to_str(nrf2_res), board_hw_presence_to_str(nrf2_st));
 
     /* 6. Dedicated Display SPI3 Bus (write-only unless panel MISO wired) */
     hw_presence_t disp_st = board_get_periph_presence(PERIPH_ID_SPI3_DISPLAY);
@@ -114,6 +122,23 @@ void self_test_run_all(void) {
     test_result_t rgb_res = (rgb_st == HW_PRESENCE_AVAILABLE) ? TEST_RESULT_PASS : TEST_RESULT_WARNING;
     glog(" Indicator   | WS2812B NeoPixel (GPIO48)   | %-11s | %s\n",
          result_to_str(rgb_res), board_hw_presence_to_str(rgb_st));
+
+#ifdef CONFIG_HAS_GPS
+    /* 11. u-blox NEO-6M GPS UART1 Readiness (Non-blocking / On-demand) */
+    bool gps_live = gps_manager_has_recent_update();
+    test_result_t gps_res = gps_live ? TEST_RESULT_PASS : TEST_RESULT_HW_DEPENDENT;
+    if (gps_res == TEST_RESULT_HW_DEPENDENT) hw_req_cnt++;
+    char gps_detail[64];
+    if (gps_live) {
+        snprintf(gps_detail, sizeof(gps_detail), "Active NMEA on IO%d @ %d bps",
+                 (int)BOARD_PIN_GPS_RX, CONFIG_GPS_UART_BAUD_RATE);
+    } else {
+        snprintf(gps_detail, sizeof(gps_detail), "Configured RX=IO%d @ %d bps (On-demand)",
+                 (int)BOARD_PIN_GPS_RX, CONFIG_GPS_UART_BAUD_RATE);
+    }
+    glog(" GPS         | u-blox NEO-6M UART1 (RX%d)  | %-11s | %s\n",
+         (int)BOARD_PIN_GPS_RX, result_to_str(gps_res), gps_detail);
+#endif
 
     glog("=================================================================================\n");
     glog(" Self-Test Summary: Fails=%d, Warnings=%d, HW Required (External/Unplugged)=%d\n\n",

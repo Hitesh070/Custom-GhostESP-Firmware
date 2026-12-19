@@ -1031,6 +1031,27 @@ menu "Ghost ESP Options"
                 help
                     GPIO pin for NRF24 CE.
 
+            config HAS_NRF24_2
+                bool "Enable Second NRF24 Radio (Dual-NRF24)"
+                depends on HAS_NRF24
+                default y
+                help
+                    Enable a second NRF24L01+ radio sharing SPI2_HOST with dedicated CSN and CE pins.
+
+            config NRF24_2_CSN_PIN
+                int "NRF24 #2 CSN Pin"
+                depends on HAS_NRF24_2
+                default 41
+                help
+                    GPIO pin for NRF24 #2 CSN.
+
+            config NRF24_2_CE_PIN
+                int "NRF24 #2 CE Pin"
+                depends on HAS_NRF24_2
+                default 42
+                help
+                    GPIO pin for NRF24 #2 CE.
+
             config NRF24_SPI_CLOCK_HZ
                 int "NRF24 SPI Clock (Hz)"
                 range 1000000 10000000

@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 import struct
+import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from dsp import shannon_entropy
 
@@ -19,9 +20,9 @@ MIRROR_HDR_FMT = "<IBHHHHI"
 MIRROR_HDR_SIZE = struct.calcsize(MIRROR_HDR_FMT)   # 17 bytes
 
 
-def extract_mirror_packets(buf: bytearray) -> List[Tuple[int, int, int, int, int, bytes]]:
+def extract_mirror_packets(buf: bytearray) -> list[tuple[int, int, int, int, int, bytes]]:
     """Extract binary GhostESP ScreenMirror packets from a serial RX buffer in-place."""
-    packets: List[Tuple[int, int, int, int, int, bytes]] = []
+    packets: list[tuple[int, int, int, int, int, bytes]] = []
     while True:
         idx = buf.find(MIRROR_MAGIC_BYTES)
         if idx == -1:
@@ -33,11 +34,24 @@ def extract_mirror_packets(buf: bytearray) -> List[Tuple[int, int, int, int, int
             # False sync; skip magic byte and continue scanning
             del buf[idx : idx + 1]
             continue
-        extra = 0 if cmd == 1 else (6 if cmd in (2, 3) else 4)  # [2B cs] + 4B GEND
+        if cmd == 1:
+            if x1 == 0 or y1 == 0 or x1 > 1024 or y1 > 1024 or data_len != 0:
+                del buf[idx : idx + 1]
+                continue
+        elif x1 > x2 or y1 > y2 or x2 >= 1024 or y2 >= 1024 or (x2 - x1 + 1) * (y2 - y1 + 1) > 800 * 800:
+            del buf[idx : idx + 1]
+            continue
+        cs_len = 2 if cmd in (2, 3) else 0
+        extra = 0 if cmd == 1 else (cs_len + 4)  # [2B cs] + 4B GEND
         total_len = MIRROR_HDR_SIZE + data_len + extra
         if len(buf) - idx < total_len:
             break
         payload_start = idx + MIRROR_HDR_SIZE
+        if cmd != 1:
+            end_off = payload_start + data_len + cs_len
+            if buf[end_off : end_off + 4] != MIRROR_END_BYTES:
+                del buf[idx : idx + 1]
+                continue
         payload = bytes(buf[payload_start : payload_start + data_len])
         del buf[idx : idx + total_len]
         packets.append((cmd, x1, y1, x2, y2, payload))
@@ -46,10 +60,10 @@ def extract_mirror_packets(buf: bytearray) -> List[Tuple[int, int, int, int, int
 
 def decode_mirror_pixels(cmd: int, w: int, h: int, payload: bytes, swap_bytes: bool = False) -> bytes:
     """Decode GhostESP ScreenMirror payload (cmd 0x02..0x06) into tightly packed RGB888 bytes."""
+    if w <= 0 or h <= 0 or w * h > 800 * 800:
+        return b""
     n = w * h
     out = bytearray(n * 3)
-    if n <= 0:
-        return bytes(out)
 
     if cmd == 0x04:  # 8-bit RGB332
         for i in range(min(n, len(payload))):
@@ -122,22 +136,24 @@ def decode_mirror_pixels(cmd: int, w: int, h: int, payload: bytes, swap_bytes: b
 
 
 def strip_ansi(text: str) -> str:
-    """Remove ANSI escape sequences and trailing whitespace."""
-    return ANSI_RE.sub("", text or "").strip()
+    """Remove ANSI escape sequences, NUL bytes, and trailing whitespace."""
+    return ANSI_RE.sub("", text or "").replace("\x00", "").strip()
 
 
 @dataclass
 class ParsedEvent:
     kind: str
-    data: Dict[str, Any] = field(default_factory=dict)
+    data: dict[str, Any] = field(default_factory=dict)
 
 
-def decode_nrf24_packet(channel: int, rate: str, hex_str: str) -> dict[str, str]:
+def decode_nrf24_packet(channel: int, rate: str, hex_str: str) -> dict[str, Any]:
     """Heuristically decode a raw 32-byte NRF24 promiscuous frame."""
     try:
-        raw = bytes.fromhex(hex_str)
+        raw = bytes.fromhex((hex_str or "").strip())
     except ValueError:
-        return {"protocol": "INVALID", "ascii": "", "summary": "Malformed hex"}
+        return {"protocol": "INVALID", "ascii": "", "summary": "Malformed hex", "entropy": 0.0}
+    if not raw:
+        return {"protocol": "INVALID", "ascii": "", "summary": "Malformed hex", "entropy": 0.0}
 
     ascii_chars = "".join(chr(b) if 32 <= b <= 126 else "." for b in raw[:16])
     addr_guess = ":".join(f"{b:02X}" for b in raw[:5])
@@ -176,15 +192,14 @@ def dewhiten_ble(data: bytes, ble_channel: int) -> bytes:
     return bytes(out)
 
 
-def write_nrf24_pcap(path: str, packets: List[Dict[str, Any]]) -> int:
+def write_nrf24_pcap(path: str, packets: list[dict[str, Any]]) -> int:
     """Export captured NRF24 frames to a Wireshark-readable .pcap file (DLT_USER0=147)."""
-    import time as _time
     # Global header: magic, v2.4, tz=0, sigfigs=0, snaplen=256, network=147 (DLT_USER0)
     hdr = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 256, 147)
     count = 0
     with open(path, "wb") as fh:
         fh.write(hdr)
-        base_ts = int(_time.time())
+        base_ts = int(time.time())
         for idx, pkt in enumerate(packets):
             hex_str = str(pkt.get("hex", ""))
             try:
@@ -206,12 +221,12 @@ class GhostTelemetryParser:
     """Incrementally parses GhostESP CLI lines into structured events."""
 
     def __init__(self) -> None:
-        self._current_ap: Optional[Dict[str, Any]] = None
-        self._current_ble: Optional[Dict[str, Any]] = None
+        self._current_ap: dict[str, Any] | None = None
+        self._current_ble: dict[str, Any] | None = None
         self._ap_block_idx = 0
         self._in_ble_table = False
 
-    def flush_pending_ap(self) -> Optional[ParsedEvent]:
+    def flush_pending_ap(self) -> ParsedEvent | None:
         """Flush buffered multi-line AP entry (e.g., on prompt or next block)."""
         if self._current_ap and self._current_ap.get("bssid"):
             ap = dict(self._current_ap)
@@ -220,7 +235,7 @@ class GhostTelemetryParser:
         self._current_ap = None
         return None
 
-    def flush_pending_ble(self) -> Optional[ParsedEvent]:
+    def flush_pending_ble(self) -> ParsedEvent | None:
         """Flush buffered multi-line BLE entry (`bledetect` / `listadv`)."""
         if self._current_ble and self._current_ble.get("mac"):
             ble = dict(self._current_ble)
@@ -229,15 +244,15 @@ class GhostTelemetryParser:
         self._current_ble = None
         return None
 
-    def feed_line(self, raw_line: str) -> List[ParsedEvent]:
+    def feed_line(self, raw_line: str) -> list[ParsedEvent]:
         """Parse one incoming serial line and emit 0..N structured events."""
         clean = strip_ansi(raw_line)
-        events: List[ParsedEvent] = []
+        events: list[ParsedEvent] = []
         if not clean:
             return events
 
         # Flush pending AP/BLE blocks if we hit the prompt or an unrelated section banner
-        if clean.startswith("ghost>") or clean.startswith("ghost >") or clean.startswith("==="):
+        if clean.startswith(("ghost>", "ghost >", "===")):
             flushed = self.flush_pending_ap()
             if flushed:
                 events.append(flushed)
@@ -490,8 +505,56 @@ class GhostTelemetryParser:
         if "Starting 126-Channel RF Activity Sweep" in clean:
             events.append(ParsedEvent("nrf24_sweep_start", {}))
             return events
-        if "Sweep complete (126/126 channels scanned)" in clean:
+        if clean.startswith("Sweep complete (126/126 channels scanned"):
             events.append(ParsedEvent("nrf24_sweep_complete", {}))
+            return events
+
+        m_status = re.match(r"^\[NRF24_STATUS\]\s+r1=(-?\d+)\s+r2=(-?\d+)(?:\s+(.*))?$", clean)
+        if m_status:
+            events.append(ParsedEvent("nrf24_status", {
+                "r1": int(m_status.group(1)) > 0,
+                "r2": int(m_status.group(2)) > 0,
+                "raw": clean,
+            }))
+            return events
+
+        m_dsw = re.match(r"^\[NRF24_DUAL_SWEEP\]\s+mode=(\S+)\s+elapsed_ms=(\d+)\s+r1=(-?\d+)\s+r2=(-?\d+)$", clean)
+        if m_dsw:
+            events.append(ParsedEvent("nrf24_dual_sweep", {
+                "mode": m_dsw.group(1),
+                "elapsed_ms": int(m_dsw.group(2)),
+                "r1": int(m_dsw.group(3)) > 0,
+                "r2": int(m_dsw.group(4)) > 0,
+            }))
+            return events
+
+        m_detect = re.match(
+            r"^\[NRF24_DETECT\]\s+active=(\d+)\s+occ_pct=(\d+)\s+peak_ch=(\d+)\s+peak_pct=(\d+)\s+"
+            r"ble37=(\d+)\s+ble38=(\d+)\s+ble39=(\d+)\s+best_wifi=(\d+)\s+class=(\S+)$",
+            clean,
+        )
+        if m_detect:
+            events.append(ParsedEvent("nrf24_detect", {
+                "active": int(m_detect.group(1)),
+                "occ_pct": int(m_detect.group(2)),
+                "peak_ch": int(m_detect.group(3)),
+                "peak_pct": int(m_detect.group(4)),
+                "ble37": int(m_detect.group(5)),
+                "ble38": int(m_detect.group(6)),
+                "ble39": int(m_detect.group(7)),
+                "best_wifi": int(m_detect.group(8)),
+                "class": m_detect.group(9),
+            }))
+            return events
+
+        m_lnk = re.match(r"^\[NRF24_LINK\]\s+ch=(-?\d+)\s+sent=(-?\d+)\s+rx=(-?\d+)\s+ok_pct=([0-9.]+)$", clean)
+        if m_lnk:
+            events.append(ParsedEvent("nrf24_linktest", {
+                "channel": int(m_lnk.group(1)),
+                "sent": int(m_lnk.group(2)),
+                "rx": int(m_lnk.group(3)),
+                "ok_pct": float(m_lnk.group(4)),
+            }))
             return events
 
         m_sniff_state = re.match(r"^\[NRF24_SNIFF\]\s+(STARTED|STOPPED)(.*)$", clean)
@@ -504,7 +567,7 @@ class GhostTelemetryParser:
 
         if clean.startswith("[NRF24_SWEEP]"):
             raw_vals = clean[len("[NRF24_SWEEP]"):].strip().split(",")
-            bins: List[int] = []
+            bins: list[int] = []
             for v in raw_vals[:126]:
                 try:
                     bins.append(int(v.strip()))
@@ -515,17 +578,19 @@ class GhostTelemetryParser:
             return events
 
         m_pkt = re.match(
-            r"^\[NRF24_PKT\]\s+ch=(\d+)\s+(?:pipe=(\d+)\s+)?rate=([^\s]+)\s+(?:rpd=(\d+)\s+)?hex=([0-9A-Fa-f]+)$",
+            r"^\[NRF24_PKT\]\s+(?:radio=(\d+)\s+)?ch=(\d+)\s+(?:pipe=(\d+)\s+)?rate=([^\s]+)\s+(?:rpd=(\d+)\s+)?hex=([0-9A-Fa-f]+)$",
             clean,
         )
         if m_pkt:
-            ch = int(m_pkt.group(1))
-            pipe = int(m_pkt.group(2)) if m_pkt.group(2) is not None else 0
-            rate = m_pkt.group(3)
-            rpd = int(m_pkt.group(4)) if m_pkt.group(4) is not None else 0
-            hex_str = m_pkt.group(5).upper()
+            radio = int(m_pkt.group(1)) if m_pkt.group(1) is not None else 1
+            ch = int(m_pkt.group(2))
+            pipe = int(m_pkt.group(3)) if m_pkt.group(3) is not None else 0
+            rate = m_pkt.group(4)
+            rpd = int(m_pkt.group(5)) if m_pkt.group(5) is not None else 0
+            hex_str = m_pkt.group(6).upper()
             dec = decode_nrf24_packet(ch, rate, hex_str)
             events.append(ParsedEvent("nrf24_packet", {
+                "radio": radio,
                 "channel": ch,
                 "freq_mhz": 2400 + ch,
                 "pipe": pipe,
@@ -539,8 +604,28 @@ class GhostTelemetryParser:
             }))
             return events
 
-        if "HARDWARE UNRESPONSIVE" in clean or "MODULE CONNECTED & RESPONSIVE" in clean or "0x00 CONFIG" in clean:
+        if any(
+            tok in clean
+            for tok in (
+                "HARDWARE UNRESPONSIVE",
+                "MODULE CONNECTED & RESPONSIVE",
+                "0x00 CONFIG",
+                "[RADIO 2]",
+                "CS=41",
+                "DUAL RADIO REQUIRED",
+                "Neither Radio #1 nor Radio #2",
+                "Radio 2 unresponsive",
+                "Cannot start NRF24",
+            )
+        ):
             events.append(ParsedEvent("nrf24_line", {"text": clean}))
+
+        # 11b. Streamed host-app wardriving CSV rows
+        if clean.startswith("[WD_CSV]"):
+            row = clean[len("[WD_CSV]"):].strip()
+            if row:
+                events.append(ParsedEvent("wardrive_csv", {"row": row}))
+            return events
 
         # 12. High-signal timeline notifications
         if "ROGUE ALERT" in clean or "Evil Twin" in clean:

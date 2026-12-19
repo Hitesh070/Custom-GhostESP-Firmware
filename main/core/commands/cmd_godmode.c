@@ -10,6 +10,60 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <errno.h>
+
+static bool parse_long_strict(const char *s, long *out) {
+    if (!s || *s == '\0' || !out) {
+        return false;
+    }
+    errno = 0;
+    char *endptr = NULL;
+    long val = strtol(s, &endptr, 10);
+    if (errno == ERANGE || endptr == s || *endptr != '\0') {
+        return false;
+    }
+    *out = val;
+    return true;
+}
+
+static uint32_t parse_clamped_u32(const char *s, uint32_t def_val, uint32_t min_val, uint32_t max_val) {
+    long val = 0;
+    if (!parse_long_strict(s, &val)) {
+        return def_val;
+    }
+    if (val < (long)min_val) return min_val;
+    if (val > (long)max_val) return max_val;
+    return (uint32_t)val;
+}
+
+static int parse_radio_target(const char *s) {
+    if (!s) return -1;
+    if (strcmp(s, "1") == 0 || strcmp(s, "r1") == 0 || strcmp(s, "R1") == 0) {
+        return 0;
+    }
+    if (strcmp(s, "2") == 0 || strcmp(s, "r2") == 0 || strcmp(s, "R2") == 0) {
+        return 1;
+    }
+    return -1;
+}
+
+static bool parse_nrf24_rate(const char *s, bool allow_bare_2, uint32_t *rate_out) {
+    if (!s || !rate_out) return false;
+    if (strcmp(s, "250") == 0 || strcmp(s, "250k") == 0 || strcmp(s, "250kbps") == 0) {
+        *rate_out = 250;
+        return true;
+    }
+    if (strcmp(s, "1m") == 0 || strcmp(s, "1000") == 0 || strcmp(s, "1mbps") == 0) {
+        *rate_out = 1000;
+        return true;
+    }
+    if (strcmp(s, "2m") == 0 || strcmp(s, "2000") == 0 || strcmp(s, "2mbps") == 0 ||
+        (allow_bare_2 && strcmp(s, "2") == 0)) {
+        *rate_out = 2000;
+        return true;
+    }
+    return false;
+}
 
 void handle_rogue_cmd(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "status") == 0) {
@@ -51,47 +105,145 @@ void handle_deauthmon_cmd(int argc, char **argv) {
 
 void handle_nrf24lab_cmd(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "diag") == 0 || strcmp(argv[1], "regs") == 0) {
-        nrf24_lab_dump_registers();
+        int target = (argc >= 3) ? parse_radio_target(argv[2]) : -1;
+        nrf24_lab_dump_registers_ex(target);
         return;
     }
     if (strcmp(argv[1], "sweep") == 0) {
-        uint32_t samples = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 10;
-        if (argc >= 4 && strcmp(argv[3], "fast") == 0) {
+        uint32_t samples = 10;
+        const char *mode = NULL;
+        if (argc >= 3) {
+            long parsed = 0;
+            if (parse_long_strict(argv[2], &parsed)) {
+                samples = parse_clamped_u32(argv[2], 10, 1, 200);
+                if (argc >= 4) {
+                    mode = argv[3];
+                }
+            } else if (strcmp(argv[2], "dual") == 0 || strcmp(argv[2], "fast") == 0) {
+                mode = argv[2];
+            }
+        }
+        if (mode && strcmp(mode, "dual") == 0) {
+            nrf24_lab_run_dual_sweep(samples);
+        } else if (mode && strcmp(mode, "fast") == 0) {
             nrf24_lab_run_fast_sweep(samples);
         } else {
             nrf24_lab_run_channel_sweep(samples);
         }
+    } else if (strcmp(argv[1], "dualsweep") == 0) {
+        uint32_t samples = (argc >= 3) ? parse_clamped_u32(argv[2], 10, 1, 200) : 10;
+        nrf24_lab_run_dual_sweep(samples);
+    } else if (strcmp(argv[1], "scan") == 0) {
+        uint32_t samples = (argc >= 3) ? parse_clamped_u32(argv[2], 15, 1, 200) : 15;
+        nrf24_lab_run_passive_scan(samples);
+    } else if (strcmp(argv[1], "monitor") == 0) {
+        uint32_t samples = (argc >= 3) ? parse_clamped_u32(argv[2], 15, 1, 200) : 15;
+        nrf24_lab_start_monitor(samples);
     } else if (strcmp(argv[1], "benchmark") == 0) {
-        uint32_t pkts = (argc >= 3) ? (uint32_t)atoi(argv[2]) : 100;
-        nrf24_lab_run_benchmark(pkts);
-    } else if (strcmp(argv[1], "sniff") == 0) {
-        bool is_hop = (argc >= 3 && strcmp(argv[2], "hop") == 0);
-        uint32_t rate_kbps = 1000;
-        const char *rate_arg = (is_hop && argc >= 5) ? argv[4] : ((!is_hop && argc >= 4) ? argv[3] : NULL);
-        if (rate_arg) {
-            if (strcmp(rate_arg, "250") == 0 || strcmp(rate_arg, "250k") == 0 || strcmp(rate_arg, "250kbps") == 0) {
-                rate_kbps = 250;
-            } else if (strcmp(rate_arg, "2") == 0 || strcmp(rate_arg, "2m") == 0 || strcmp(rate_arg, "2000") == 0 || strcmp(rate_arg, "2mbps") == 0) {
-                rate_kbps = 2000;
+        uint32_t cycles = 100;
+        int target = -1;
+        if (argc >= 3) {
+            long parsed = 0;
+            if (parse_long_strict(argv[2], &parsed)) {
+                cycles = parse_clamped_u32(argv[2], 100, 1, 10000);
+                if (argc >= 4) {
+                    target = parse_radio_target(argv[3]);
+                }
+            } else {
+                target = parse_radio_target(argv[2]);
+                if (argc >= 4) {
+                    cycles = parse_clamped_u32(argv[3], 100, 1, 10000);
+                }
             }
         }
-        if (is_hop) {
-            uint8_t hop_mode = (argc >= 4 && strcmp(argv[3], "all") == 0) ? 2 : 1;
-            nrf24_lab_start_sniff_hop(hop_mode, rate_kbps);
-        } else {
-            int ch = (argc >= 3) ? atoi(argv[2]) : 2;
-            if (ch < 0) ch = 0;
-            if (ch > 125) ch = 125;
-            nrf24_lab_start_sniff((uint8_t)ch, rate_kbps);
+        nrf24_lab_run_benchmark_ex(cycles, target);
+    } else if (strcmp(argv[1], "sniff") == 0) {
+        nrf24_radio_id_t rid = NRF24_RADIO_1;
+        uint32_t rate_kbps = 1000;
+        bool is_hop = false;
+        uint8_t hop_mode = 1;
+        bool has_ch = false;
+        int ch = 2;
+
+        for (int i = 2; i < argc; i++) {
+            const char *tok = argv[i];
+            if (strcmp(tok, "r1") == 0 || strcmp(tok, "R1") == 0) {
+                rid = NRF24_RADIO_1;
+            } else if (strcmp(tok, "r2") == 0 || strcmp(tok, "R2") == 0) {
+                rid = NRF24_RADIO_2;
+            } else if (strcmp(tok, "hop") == 0) {
+                is_hop = true;
+                if (i + 1 < argc) {
+                    if (strcmp(argv[i + 1], "all") == 0) {
+                        hop_mode = 2;
+                        i++;
+                    } else if (strcmp(argv[i + 1], "ble") == 0) {
+                        hop_mode = 1;
+                        i++;
+                    }
+                }
+            } else if (parse_nrf24_rate(tok, (is_hop || has_ch), &rate_kbps)) {
+                /* rate_kbps updated */
+            } else {
+                long parsed_ch = 0;
+                if (parse_long_strict(tok, &parsed_ch)) {
+                    if (parsed_ch < 0) parsed_ch = 0;
+                    if (parsed_ch > 125) parsed_ch = 125;
+                    ch = (int)parsed_ch;
+                    has_ch = true;
+                } else {
+                    glog("[-] Invalid sniff option '%s'. Usage: nrf24lab sniff [<ch>|hop <ble|all>] [250k|1m|2m] [r1|r2]\n", tok);
+                    return;
+                }
+            }
         }
+
+        if (is_hop) {
+            nrf24_lab_start_sniff_hop_radio(rid, hop_mode, rate_kbps);
+        } else {
+            nrf24_lab_start_sniff_radio(rid, (uint8_t)ch, rate_kbps);
+        }
+    } else if (strcmp(argv[1], "dualsniff") == 0) {
+        int ch1 = 2;
+        int ch2 = 80;
+        uint32_t rate_kbps = 1000;
+        int ch_idx = 0;
+
+        for (int i = 2; i < argc; i++) {
+            const char *tok = argv[i];
+            if (parse_nrf24_rate(tok, (ch_idx >= 2), &rate_kbps)) {
+                /* rate_kbps updated */
+            } else {
+                long parsed_ch = 0;
+                if (parse_long_strict(tok, &parsed_ch)) {
+                    if (parsed_ch < 0) parsed_ch = 0;
+                    if (parsed_ch > 125) parsed_ch = 125;
+                    if (ch_idx == 0) {
+                        ch1 = (int)parsed_ch;
+                    } else if (ch_idx == 1) {
+                        ch2 = (int)parsed_ch;
+                    }
+                    ch_idx++;
+                } else {
+                    glog("[-] Invalid dualsniff option '%s'. Usage: nrf24lab dualsniff [<ch1>] [<ch2>] [250k|1m|2m]\n", tok);
+                    return;
+                }
+            }
+        }
+        nrf24_lab_start_dual_sniff((uint8_t)ch1, (uint8_t)ch2, rate_kbps);
+    } else if (strcmp(argv[1], "linktest") == 0) {
+        uint32_t ch = (argc >= 3) ? parse_clamped_u32(argv[2], 76, 0, 125) : 76;
+        uint32_t pkts = (argc >= 4) ? parse_clamped_u32(argv[3], 10, 1, 200) : 10;
+        nrf24_lab_run_linktest((uint8_t)ch, pkts);
     } else if (strcmp(argv[1], "screen") == 0) {
         bool on = !(argc >= 3 && strcmp(argv[2], "off") == 0);
         nrf24_lab_set_screen_overlay(on);
     } else if (strcmp(argv[1], "stop") == 0) {
         nrf24_lab_stop_sniff();
+        nrf24_lab_stop_monitor();
         nrf24_lab_set_screen_overlay(false);
     } else {
-        glog("Usage: nrf24lab [diag|regs|sweep <samples> [fast]|benchmark <pkts>|sniff [<ch>|hop <ble|all>] [250k|1m|2m]|screen [on|off]|stop]\n");
+        glog("Usage: nrf24lab [diag [1|2|all]|regs [1|2|all]|sweep <samples> [fast|dual]|dualsweep [samples]|scan [samples]|monitor [samples]|benchmark [cycles] [1|2|all]|sniff [<ch>|hop <ble|all>] [250k|1m|2m] [r1|r2]|dualsniff [<ch1>] [<ch2>] [250k|1m|2m]|linktest [ch] [pkts]|screen [on|off]|stop]\n");
     }
 }
 
@@ -102,12 +254,14 @@ void handle_profile_cmd(int argc, char **argv) {
     }
     if (strcmp(argv[1], "apply") == 0 || strcmp(argv[1], "set") == 0) {
         if (argc < 3) {
-            glog("Error: Profile ID required. Usage: profile apply <0-7>\n");
+            glog("Error: Profile ID required. Usage: profile apply <0-%d>\n", PROFILE_ID_MAX - 1);
             return;
         }
-        int id = atoi(argv[2]);
-        if (id < 0 || id >= PROFILE_ID_MAX) {
-            glog("Invalid profile ID %d (Valid range: 0 to %d)\n", id, PROFILE_ID_MAX - 1);
+        errno = 0;
+        char *endptr = NULL;
+        long id = strtol(argv[2], &endptr, 10);
+        if (errno == ERANGE || endptr == argv[2] || *endptr != '\0' || id < 0 || id >= PROFILE_ID_MAX) {
+            glog("Invalid profile ID '%s' (Valid range: 0 to %d)\n", argv[2], PROFILE_ID_MAX - 1);
             return;
         }
         profile_manager_apply((profile_id_t)id);

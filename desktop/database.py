@@ -6,7 +6,7 @@ import json
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 class GhostDatabase:
@@ -109,7 +109,7 @@ class GhostDatabase:
             self._conn.commit()
             return int(cur.lastrowid)
 
-    def end_session(self, session_id: Optional[int]) -> None:
+    def end_session(self, session_id: int | None) -> None:
         if session_id is None:
             return
         with self._lock:
@@ -216,24 +216,32 @@ class GhostDatabase:
             )
             self._conn.commit()
 
-    def get_wifi_aps(self) -> List[Dict[str, Any]]:
+    def get_wifi_aps(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM wifi_aps ORDER BY last_seen DESC").fetchall()
             return [dict(r) for r in rows]
 
-    def get_ble_devices(self) -> List[Dict[str, Any]]:
+    def get_ble_devices(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM ble_devices ORDER BY last_seen DESC").fetchall()
             return [dict(r) for r in rows]
 
-    def get_temp_samples(self, limit: int = 120) -> List[Dict[str, Any]]:
+    def get_temp_samples(self, limit: int = 120) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM temp_samples ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
             return [dict(r) for r in reversed(rows)]
 
-    def get_events(self, limit: int = 500) -> List[Dict[str, Any]]:
+    def get_latest_nrf24_sweep(self, limit: int = 126) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT channel, freq_mhz, activity_pct FROM nrf24_scans ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_events(self, limit: int = 500) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM event_timeline ORDER BY id DESC LIMIT ?", (limit,)
@@ -259,8 +267,12 @@ class GhostDatabase:
 
     def clear_telemetry(self) -> None:
         with self._lock:
-            for tbl in ("wifi_aps", "ble_devices", "deauth_events", "temp_samples", "nrf24_scans", "event_timeline"):
-                self._conn.execute(f"DELETE FROM {tbl}")
+            self._conn.execute("DELETE FROM wifi_aps")
+            self._conn.execute("DELETE FROM ble_devices")
+            self._conn.execute("DELETE FROM deauth_events")
+            self._conn.execute("DELETE FROM temp_samples")
+            self._conn.execute("DELETE FROM nrf24_scans")
+            self._conn.execute("DELETE FROM event_timeline")
             self._conn.commit()
 
     def close(self) -> None:

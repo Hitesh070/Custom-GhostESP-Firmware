@@ -705,6 +705,16 @@ bool csv_file_is_open(void) {
     return !csv_closing && csv_buffer != NULL;
 }
 
+static bool csv_host_stream = false;
+
+void csv_set_host_stream(bool enabled) {
+    csv_host_stream = enabled;
+}
+
+bool csv_is_host_stream(void) {
+    return csv_host_stream;
+}
+
 esp_err_t csv_file_open(const char *base_file_name) {
     if (csv_buffer || csv_flush_task || csv_file) {
         return ESP_ERR_INVALID_STATE;
@@ -741,7 +751,9 @@ esp_err_t csv_file_open(const char *base_file_name) {
 
     bool gating_template = sd_card_needs_jit_mount();
 
-    if (sd_card_exists(SD_DIR_GPS)) {
+    if (csv_host_stream) {
+        csv_file = NULL;
+    } else if (sd_card_exists(SD_DIR_GPS)) {
         get_next_csv_file_name(file_name, base_file_name);
         strncpy(csv_file_path, file_name, GPS_MAX_FILE_NAME_LENGTH);
         csv_file = fopen(file_name, "w");
@@ -812,7 +824,7 @@ esp_err_t csv_file_open(const char *base_file_name) {
         return ret;
     }
 
-    if (csv_file == NULL) {
+    if (csv_file == NULL && !csv_host_stream) {
         // UART output must carry a complete WiGLE document just like SD output.
         csv_header_pending_uart = true;
     }
@@ -852,7 +864,9 @@ esp_err_t csv_file_open(const char *base_file_name) {
         }
     }
 
-    if (csv_file) {
+    if (csv_host_stream) {
+        glog("Streaming wardriving CSV rows to host app\n");
+    } else if (csv_file) {
         glog("Streaming CSV buffer to SD card\n");
     } else {
         if (gating_template) {
@@ -967,15 +981,19 @@ esp_err_t csv_write_data_to_buffer(wardriving_data_t *data) {
         csv_producer_end();
         return ESP_ERR_NO_MEM;
     }
-    if (buffer_offset + len >= GPS_BUFFER_SIZE) {
-        csv_request_flush();
-        xSemaphoreGive(csv_mutex);
-        csv_producer_end();
-        return ESP_ERR_NO_MEM;
-    }
+    if (csv_host_stream) {
+        glog("[WD_CSV] %.*s", len, data_line);
+    } else {
+        if (buffer_offset + len >= GPS_BUFFER_SIZE) {
+            csv_request_flush();
+            xSemaphoreGive(csv_mutex);
+            csv_producer_end();
+            return ESP_ERR_NO_MEM;
+        }
 
-    memcpy(csv_buffer + buffer_offset, data_line, len);
-    buffer_offset += len;
+        memcpy(csv_buffer + buffer_offset, data_line, len);
+        buffer_offset += len;
+    }
     if (data->ble_data.is_ble_device) {
         if (dedupe_new) {
             dedupe_entry->hash = wd_hash_mac(data->ble_data.ble_mac);
@@ -1175,6 +1193,7 @@ void csv_file_close() {
     }
     buffer_offset = 0;
     csv_header_pending_uart = false;
+    csv_host_stream = false;
     if (csv_buffer) { free(csv_buffer); csv_buffer = NULL; }
     if (csv_pre_header) { free(csv_pre_header); csv_pre_header = NULL; }
     if (csv_data_line) { free(csv_data_line); csv_data_line = NULL; }

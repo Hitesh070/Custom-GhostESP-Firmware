@@ -133,218 +133,237 @@ static const struct {
     {NULL, NULL, NULL, NULL}
 };
 
+#define SINKHOLE_MAX_REDIRECTS 5
+
 static bool sinkhole_tls_get(const char *url, FILE *f, int *out_lines, int *out_bytes) {
     *out_lines = 0;
     *out_bytes = 0;
 
-    bool is_https = (strncmp(url, "https", 5) == 0);
+    if (!url || !f) return false;
 
-    const char *host_start = strstr(url, "://");
-    if (!host_start) return false;
-    host_start += 3;
+    char cur_url[512];
+    snprintf(cur_url, sizeof(cur_url), "%s", url);
 
-    uint16_t port = is_https ? 443 : 80;
-    const char *path_start = strchr(host_start, '/');
-    const char *port_colon = NULL;
-    const char *host_end = path_start ? path_start : host_start + strlen(host_start);
-    for (const char *p = host_start; p < host_end; p++) {
-        if (*p == ':') { port_colon = p; break; }
-    }
+    for (int hop = 0; hop <= SINKHOLE_MAX_REDIRECTS; hop++) {
+        bool is_https = (strncmp(cur_url, "https", 5) == 0);
 
-    char host[128];
-    if (port_colon) {
-        size_t hlen = port_colon - host_start;
-        if (hlen >= sizeof(host)) hlen = sizeof(host) - 1;
-        memcpy(host, host_start, hlen);
-        host[hlen] = '\0';
-        port = (uint16_t)atoi(port_colon + 1);
-    } else {
-        size_t hlen = host_end - host_start;
-        if (hlen >= sizeof(host)) hlen = sizeof(host) - 1;
-        memcpy(host, host_start, hlen);
-        host[hlen] = '\0';
-    }
+        const char *host_start = strstr(cur_url, "://");
+        if (!host_start) return false;
+        host_start += 3;
 
-    char path[256];
-    if (path_start) {
-        strncpy(path, path_start, sizeof(path) - 1);
-        path[sizeof(path) - 1] = '\0';
-    } else {
-        strcpy(path, "/");
-    }
+        uint16_t port = is_https ? 443 : 80;
+        const char *path_start = strchr(host_start, '/');
+        const char *port_colon = NULL;
+        const char *host_end = path_start ? path_start : host_start + strlen(host_start);
+        for (const char *p = host_start; p < host_end; p++) {
+            if (*p == ':') { port_colon = p; break; }
+        }
 
-    char req[512];
-    int req_len = snprintf(req, sizeof(req),
-        "GET %s HTTP/1.1\r\n"
-        "Host: %s\r\n"
-        "User-Agent: GhostESP/1.0\r\n"
-        "Accept: */*\r\n"
-        "Connection: close\r\n\r\n",
-        path, host);
+        char host[128];
+        if (port_colon) {
+            size_t hlen = port_colon - host_start;
+            if (hlen >= sizeof(host)) hlen = sizeof(host) - 1;
+            memcpy(host, host_start, hlen);
+            host[hlen] = '\0';
+            port = (uint16_t)atoi(port_colon + 1);
+        } else {
+            size_t hlen = host_end - host_start;
+            if (hlen >= sizeof(host)) hlen = sizeof(host) - 1;
+            memcpy(host, host_start, hlen);
+            host[hlen] = '\0';
+        }
 
-    esp_tls_t *tls = esp_tls_init();
-    if (!tls) {
-        glog("TLS init failed\n");
-        return false;
-    }
+        char path[256];
+        if (path_start) {
+            strncpy(path, path_start, sizeof(path) - 1);
+            path[sizeof(path) - 1] = '\0';
+        } else {
+            strcpy(path, "/");
+        }
 
-    esp_tls_cfg_t tls_cfg = {
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 15000,
-    };
+        char req[512];
+        int req_len = snprintf(req, sizeof(req),
+            "GET %s HTTP/1.1\r\n"
+            "Host: %s\r\n"
+            "User-Agent: GhostESP/1.0\r\n"
+            "Accept: */*\r\n"
+            "Connection: close\r\n\r\n",
+            path, host);
+        if (req_len < 0 || req_len >= (int)sizeof(req)) {
+            glog("Request URL too long\n");
+            return false;
+        }
 
-    int ret;
-    if (is_https) {
-        ret = esp_tls_conn_new_sync(host, strlen(host), port, &tls_cfg, tls);
-    } else {
-        ret = esp_tls_conn_new_sync(host, strlen(host), port, NULL, tls);
-    }
+        esp_tls_t *tls = esp_tls_init();
+        if (!tls) {
+            glog("TLS init failed\n");
+            return false;
+        }
 
-    if (ret != 1) {
-        glog("Connect to %s:%d failed (%d)\n", host, port, ret);
-        esp_tls_conn_destroy(tls);
-        return false;
-    }
+        esp_tls_cfg_t tls_cfg = {
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .timeout_ms = 15000,
+        };
 
-    ssize_t written = esp_tls_conn_write(tls, req, req_len);
-    if (written < req_len) {
-        glog("Send failed\n");
-        esp_tls_conn_destroy(tls);
-        return false;
-    }
+        int ret;
+        if (is_https) {
+            ret = esp_tls_conn_new_sync(host, strlen(host), port, &tls_cfg, tls);
+        } else {
+            ret = esp_tls_conn_new_sync(host, strlen(host), port, NULL, tls);
+        }
 
-    char hdr_buf[1024];
-    int hdr_total = 0;
+        if (ret != 1) {
+            glog("Connect to %s:%d failed (%d)\n", host, port, ret);
+            esp_tls_conn_destroy(tls);
+            return false;
+        }
 
-    while (hdr_total < (int)sizeof(hdr_buf) - 1) {
-        int n = esp_tls_conn_read(tls, hdr_buf + hdr_total, 1);
-        if (n <= 0) break;
-        hdr_total += n;
-        hdr_buf[hdr_total] = '\0';
-        if (strstr(hdr_buf, "\r\n\r\n")) break;
-    }
+        ssize_t written = esp_tls_conn_write(tls, req, req_len);
+        if (written < req_len) {
+            glog("Send failed\n");
+            esp_tls_conn_destroy(tls);
+            return false;
+        }
 
-    if (hdr_total == 0) {
-        glog("No response from %s\n", host);
-        esp_tls_conn_destroy(tls);
-        return false;
-    }
+        char hdr_buf[1024];
+        int hdr_total = 0;
 
-    int status = 0;
-    char *status_str = strstr(hdr_buf, "HTTP/1.");
-    if (status_str) status = atoi(status_str + 9);
-    glog("HTTP %d from %s\n", status, host);
+        while (hdr_total < (int)sizeof(hdr_buf) - 1) {
+            int n = esp_tls_conn_read(tls, hdr_buf + hdr_total, 1);
+            if (n <= 0) break;
+            hdr_total += n;
+            hdr_buf[hdr_total] = '\0';
+            if (strstr(hdr_buf, "\r\n\r\n")) break;
+        }
 
-    if (status >= 300 && status < 400) {
-        char *loc = strstr(hdr_buf, "Location: ");
-        if (!loc) loc = strstr(hdr_buf, "location: ");
-        if (loc) {
-            loc += 10;
-            char *loc_end = strstr(loc, "\r\n");
-            if (loc_end) {
-                char redirect_url[512];
-                size_t loc_len = loc_end - loc;
-                if (loc_len >= sizeof(redirect_url)) loc_len = sizeof(redirect_url) - 1;
-                memcpy(redirect_url, loc, loc_len);
-                redirect_url[loc_len] = '\0';
-                glog("Redirect -> %s\n", redirect_url);
+        if (hdr_total == 0) {
+            glog("No response from %s\n", host);
+            esp_tls_conn_destroy(tls);
+            return false;
+        }
+
+        int status = 0;
+        char *status_str = strstr(hdr_buf, "HTTP/1.");
+        if (status_str) status = atoi(status_str + 9);
+        glog("HTTP %d from %s\n", status, host);
+
+        if (status >= 300 && status < 400) {
+            if (hop >= SINKHOLE_MAX_REDIRECTS) {
+                glog("Too many redirects (max %d)\n", SINKHOLE_MAX_REDIRECTS);
                 esp_tls_conn_destroy(tls);
-                return sinkhole_tls_get(redirect_url, f, out_lines, out_bytes);
+                return false;
             }
-        }
-        glog("Redirect with no Location header\n");
-        esp_tls_conn_destroy(tls);
-        return false;
-    }
-
-    if (status != 200) {
-        glog("HTTP error %d\n", status);
-        esp_tls_conn_destroy(tls);
-        return false;
-    }
-
-    char *body_start = strstr(hdr_buf, "\r\n\r\n");
-    int leftover = 0;
-    if (body_start) {
-        body_start += 4;
-        leftover = hdr_total - (body_start - hdr_buf);
-    }
-
-    char buf[1024];
-    char line_buf[SINKHOLE_MAX_DOMAIN];
-    int line_pos = 0;
-    int total_written = 0;
-    int total_lines = 0;
-    int last_progress_report = 0;
-
-    if (leftover > 0 && body_start) {
-        for (int i = 0; i < leftover; i++) {
-            char c = body_start[i];
-            if (c == '\n' || c == '\r') {
-                if (line_pos > 0 && line_pos < SINKHOLE_MAX_DOMAIN - 1) {
-                    line_buf[line_pos] = '\0';
-                    if (line_buf[0] != '#') {
-                        fwrite(line_buf, 1, line_pos, f);
-                        fputc('\n', f);
-                        total_lines++;
-                    }
+            char *loc = strstr(hdr_buf, "Location: ");
+            if (!loc) loc = strstr(hdr_buf, "location: ");
+            if (loc) {
+                loc += 10;
+                char *loc_end = strstr(loc, "\r\n");
+                if (loc_end) {
+                    size_t loc_len = (size_t)(loc_end - loc);
+                    if (loc_len >= sizeof(cur_url)) loc_len = sizeof(cur_url) - 1;
+                    memcpy(cur_url, loc, loc_len);
+                    cur_url[loc_len] = '\0';
+                    glog("Redirect -> %s\n", cur_url);
+                    esp_tls_conn_destroy(tls);
+                    continue;
                 }
-                line_pos = 0;
-            } else {
-                if (line_pos < SINKHOLE_MAX_DOMAIN - 1)
-                    line_buf[line_pos++] = c;
             }
+            glog("Redirect with no Location header\n");
+            esp_tls_conn_destroy(tls);
+            return false;
         }
-        total_written += leftover;
-    }
 
-    while (true) {
-        int n = esp_tls_conn_read(tls, buf, sizeof(buf));
-        if (n < 0) {
-            glog("Read error after %d bytes\n", total_written);
-            break;
+        if (status != 200) {
+            glog("HTTP error %d\n", status);
+            esp_tls_conn_destroy(tls);
+            return false;
         }
-        if (n == 0) break;
 
-        for (int i = 0; i < n; i++) {
-            char c = buf[i];
-            if (c == '\n' || c == '\r') {
-                if (line_pos > 0 && line_pos < SINKHOLE_MAX_DOMAIN - 1) {
-                    line_buf[line_pos] = '\0';
-                    if (line_buf[0] != '#') {
-                        fwrite(line_buf, 1, line_pos, f);
-                        fputc('\n', f);
-                        total_lines++;
+        char *body_start = strstr(hdr_buf, "\r\n\r\n");
+        int leftover = 0;
+        if (body_start) {
+            body_start += 4;
+            leftover = hdr_total - (body_start - hdr_buf);
+        }
+
+        char buf[1024];
+        char line_buf[SINKHOLE_MAX_DOMAIN];
+        int line_pos = 0;
+        int total_written = 0;
+        int total_lines = 0;
+        int last_progress_report = 0;
+
+        if (leftover > 0 && body_start) {
+            for (int i = 0; i < leftover; i++) {
+                char c = body_start[i];
+                if (c == '\n' || c == '\r') {
+                    if (line_pos > 0 && line_pos < SINKHOLE_MAX_DOMAIN - 1) {
+                        line_buf[line_pos] = '\0';
+                        if (line_buf[0] != '#') {
+                            fwrite(line_buf, 1, line_pos, f);
+                            fputc('\n', f);
+                            total_lines++;
+                        }
                     }
+                    line_pos = 0;
+                } else {
+                    if (line_pos < SINKHOLE_MAX_DOMAIN - 1)
+                        line_buf[line_pos++] = c;
                 }
-                line_pos = 0;
-            } else {
-                if (line_pos < SINKHOLE_MAX_DOMAIN - 1)
-                    line_buf[line_pos++] = c;
+            }
+            total_written += leftover;
+        }
+
+        while (true) {
+            int n = esp_tls_conn_read(tls, buf, sizeof(buf));
+            if (n < 0) {
+                glog("Read error after %d bytes\n", total_written);
+                break;
+            }
+            if (n == 0) break;
+
+            for (int i = 0; i < n; i++) {
+                char c = buf[i];
+                if (c == '\n' || c == '\r') {
+                    if (line_pos > 0 && line_pos < SINKHOLE_MAX_DOMAIN - 1) {
+                        line_buf[line_pos] = '\0';
+                        if (line_buf[0] != '#') {
+                            fwrite(line_buf, 1, line_pos, f);
+                            fputc('\n', f);
+                            total_lines++;
+                        }
+                    }
+                    line_pos = 0;
+                } else {
+                    if (line_pos < SINKHOLE_MAX_DOMAIN - 1)
+                        line_buf[line_pos++] = c;
+                }
+            }
+            total_written += n;
+
+            if (total_written - last_progress_report >= 8192) {
+                last_progress_report = total_written;
+                glog("  %d KB downloaded...\n", total_written / 1024);
+                status_display_show_status("Downloading...");
             }
         }
-        total_written += n;
 
-        if (total_written - last_progress_report >= 8192) {
-            last_progress_report = total_written;
-            glog("  %d KB downloaded...\n", total_written / 1024);
-            status_display_show_status("Downloading...");
+        if (line_pos > 0 && line_pos < SINKHOLE_MAX_DOMAIN - 1) {
+            line_buf[line_pos] = '\0';
+            if (line_buf[0] != '#') {
+                fwrite(line_buf, 1, line_pos, f);
+                fputc('\n', f);
+                total_lines++;
+            }
         }
+
+        esp_tls_conn_destroy(tls);
+        *out_lines = total_lines;
+        *out_bytes = total_written;
+        return total_lines > 0;
     }
 
-    if (line_pos > 0 && line_pos < SINKHOLE_MAX_DOMAIN - 1) {
-        line_buf[line_pos] = '\0';
-        if (line_buf[0] != '#') {
-            fwrite(line_buf, 1, line_pos, f);
-            fputc('\n', f);
-            total_lines++;
-        }
-    }
-
-    esp_tls_conn_destroy(tls);
-    *out_lines = total_lines;
-    *out_bytes = total_written;
-    return total_lines > 0;
+    return false;
 }
 
 typedef struct {

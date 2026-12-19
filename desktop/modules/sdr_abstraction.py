@@ -6,7 +6,7 @@ neither is an SDR. All wideband spectral digitizing is strictly isolated on the 
 """
 
 from abc import ABC, abstractmethod
-import time
+
 
 class BaseSDRDevice(ABC):
     @abstractmethod

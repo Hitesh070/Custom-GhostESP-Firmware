@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 
+#include "sdkconfig.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
@@ -47,6 +48,19 @@ extern "C" {
 #define BOARD_PIN_RF_IRQ            GPIO_NUM_NC   /* Unconnected: Polled via SPI */
 #define BOARD_RF_SPI_CLOCK_HZ       8000000
 
+/* --- Second RF Radio on Shared SPI2 (NRF24L01+ #2) --- */
+#ifdef CONFIG_NRF24_2_CSN_PIN
+#define BOARD_PIN_RF2_SPI_CS        ((gpio_num_t)CONFIG_NRF24_2_CSN_PIN)
+#else
+#define BOARD_PIN_RF2_SPI_CS        GPIO_NUM_41
+#endif
+#ifdef CONFIG_NRF24_2_CE_PIN
+#define BOARD_PIN_RF2_CE            ((gpio_num_t)CONFIG_NRF24_2_CE_PIN)
+#else
+#define BOARD_PIN_RF2_CE            GPIO_NUM_42
+#endif
+#define BOARD_PIN_RF2_IRQ           GPIO_NUM_NC   /* Unconnected: Polled via SPI */
+
 /* --- Dedicated Display SPI Bus (SPI3_HOST / HSPI: 2.8" ST7789 240x320 TFT + XPT2046) --- */
 #define BOARD_DISP_SPI_HOST         SPI3_HOST
 #define BOARD_PIN_DISP_MOSI         GPIO_NUM_15
@@ -70,6 +84,13 @@ extern "C" {
 #define BOARD_PIN_UART2_TX          GPIO_NUM_17
 #define BOARD_PIN_UART2_RX          GPIO_NUM_18
 #define BOARD_UART2_DEFAULT_BAUD    115200
+
+/* --- GPS UART1 RX (u-blox NEO-6M @ 9600 bps, NMEA RX-only) --- */
+#ifdef CONFIG_GPS_UART_RX_PIN
+#define BOARD_PIN_GPS_RX            ((gpio_num_t)CONFIG_GPS_UART_RX_PIN)
+#else
+#define BOARD_PIN_GPS_RX            GPIO_NUM_18
+#endif
 
 /* --- Native USB-OTG Subsystem (RESTRICTED: NEVER REASSIGN) --- */
 #define BOARD_PIN_USB_DM            GPIO_NUM_19   /* USB Full-Speed D- */
@@ -143,6 +164,7 @@ typedef enum {
     PERIPH_ID_SPI_FLASH,
     PERIPH_ID_I2C0,
     PERIPH_ID_SPI2_NRF24,
+    PERIPH_ID_SPI2_NRF24_2,
     PERIPH_ID_SPI3_DISPLAY,
     PERIPH_ID_UART1,
     PERIPH_ID_UART2,
@@ -335,6 +357,13 @@ void board_dump_pinout_table(void);
  * @return HW_PRESENCE_AVAILABLE or HW_PRESENCE_DISCONNECTED.
  */
 hw_presence_t board_check_nrf24_presence(void);
+
+/**
+ * @brief Perform a non-destructive hardware presence check for NRF24L01+ #2 on SPI2.
+ *
+ * @return HW_PRESENCE_AVAILABLE or HW_PRESENCE_DISCONNECTED.
+ */
+hw_presence_t board_check_nrf24_2_presence(void);
 
 /**
  * @brief Perform a non-destructive I2C probe for a device address on Primary I2C.
