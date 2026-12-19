@@ -8,6 +8,7 @@
 #include "core/serial_manager.h"
 #include "core/glog.h"
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
@@ -49,16 +50,16 @@ static int parse_radio_target(const char *s) {
 
 static bool parse_nrf24_rate(const char *s, bool allow_bare_2, uint32_t *rate_out) {
     if (!s || !rate_out) return false;
-    if (strcmp(s, "250") == 0 || strcmp(s, "250k") == 0 || strcmp(s, "250kbps") == 0) {
+    if (strcasecmp(s, "250") == 0 || strcasecmp(s, "250k") == 0 || strcasecmp(s, "250kbps") == 0) {
         *rate_out = 250;
         return true;
     }
-    if (strcmp(s, "1m") == 0 || strcmp(s, "1000") == 0 || strcmp(s, "1mbps") == 0) {
+    if (strcasecmp(s, "1m") == 0 || strcasecmp(s, "1000") == 0 || strcasecmp(s, "1mbps") == 0) {
         *rate_out = 1000;
         return true;
     }
-    if (strcmp(s, "2m") == 0 || strcmp(s, "2000") == 0 || strcmp(s, "2mbps") == 0 ||
-        (allow_bare_2 && strcmp(s, "2") == 0)) {
+    if (strcasecmp(s, "2m") == 0 || strcasecmp(s, "2000") == 0 || strcasecmp(s, "2mbps") == 0 ||
+        (allow_bare_2 && strcasecmp(s, "2") == 0)) {
         *rate_out = 2000;
         return true;
     }

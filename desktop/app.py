@@ -102,7 +102,7 @@ COMMON_COMMANDS = [
     "deauthmon clear", "blescan", "bledetect", "listairtags", "listflippers",
     "nrf24lab diag", "nrf24lab diag all", "nrf24lab scan", "nrf24lab monitor",
     "nrf24lab sweep 10", "nrf24lab sweep 25 fast",
-    "nrf24lab dualsweep 25", "nrf24lab dualsniff 2 26 1Mbps", "nrf24lab linktest 76 20",
+    "nrf24lab dualsweep 25", "nrf24lab dualsniff 2 26 1mbps", "nrf24lab linktest 76 20",
     "nrf24lab benchmark 100", "nrf24lab benchmark 100 all", "nrf24lab stop",
     "gpsinfo", "gpsinfo -s", "gpspin", "gpsbaud",
     "profile list", "profile apply 0", "profile apply 1", "profile apply 2",
@@ -1598,11 +1598,11 @@ class GhostCommandCenterWindow(QMainWindow):
         action_row.addWidget(b_dual_sniff)
 
         b_hop_ble = QPushButton("Hop BLE")
-        b_hop_ble.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop ble {self.nrf_sniff_rate.currentText()}"))
+        b_hop_ble.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop ble {self.nrf_sniff_rate.currentText().lower()}"))
         action_row.addWidget(b_hop_ble)
 
         b_hop_all = QPushButton("Hop All")
-        b_hop_all.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop all {self.nrf_sniff_rate.currentText()}"))
+        b_hop_all.clicked.connect(lambda: self._send_cmd(f"nrf24lab sniff hop all {self.nrf_sniff_rate.currentText().lower()}"))
         action_row.addWidget(b_hop_all)
 
         action_row.addStretch(1)
@@ -2886,7 +2886,7 @@ class GhostCommandCenterWindow(QMainWindow):
         if self.nrf_live_btn.isChecked():
             self._toggle_nrf_live_sweep(False)
         ch = self.nrf_sniff_ch.value()
-        rate = self.nrf_sniff_rate.currentText()
+        rate = self.nrf_sniff_rate.currentText().lower()
         self._send_cmd(f"nrf24lab sniff {ch} {rate}")
 
     def _start_nrf_dual_sniff(self) -> None:
@@ -2894,7 +2894,7 @@ class GhostCommandCenterWindow(QMainWindow):
             self._toggle_nrf_live_sweep(False)
         ch1 = self.nrf_sniff_ch.value()
         ch2 = self.nrf_sniff_ch2.value()
-        rate = self.nrf_sniff_rate.currentText()
+        rate = self.nrf_sniff_rate.currentText().lower()
         self._send_cmd(f"nrf24lab dualsniff {ch1} {ch2} {rate}")
 
     def _clear_nrf_packets(self) -> None:
