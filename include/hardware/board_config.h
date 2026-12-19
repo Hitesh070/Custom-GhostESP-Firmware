@@ -46,7 +46,11 @@ extern "C" {
 #define BOARD_PIN_RF_SPI_MISO       GPIO_NUM_13
 #define BOARD_PIN_RF_CE             GPIO_NUM_14
 #define BOARD_PIN_RF_IRQ            GPIO_NUM_NC   /* Unconnected: Polled via SPI */
-#define BOARD_RF_SPI_CLOCK_HZ       8000000
+#ifdef CONFIG_NRF24_SPI_CLOCK_HZ
+#define BOARD_RF_SPI_CLOCK_HZ       CONFIG_NRF24_SPI_CLOCK_HZ
+#else
+#define BOARD_RF_SPI_CLOCK_HZ       2000000
+#endif
 
 /* --- Second RF Radio on Shared SPI2 (NRF24L01+ #2) --- */
 #ifdef CONFIG_NRF24_2_CSN_PIN
