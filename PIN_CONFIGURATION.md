@@ -92,7 +92,7 @@ This specification defines the conflict-free GPIO allocation and bus partition f
 
 ### 3.1 Dual-NRF24L01+PA+LNA on Shared `SPI2_HOST`
 
-Both radios share the `SPI2_HOST` data/clock lines (`MOSI=11`, `SCK=12`, `MISO=13` @ 8 MHz) under `nrf24_lab_bus_lock()` mutex protection, with independent `CSN` and `CE` pins and `board_idle_nrf24_pins()` idle discipline (`CSN` HIGH, `CE` LOW). Both modules **must** be powered via 5V AMS1117 socket adapters fed from `5V (VIN)` with `100 uF` + `0.1 uF` decoupling capacitors.
+Dual-radio mode is enabled by default in the 7Semi configuration. Disable `CONFIG_HAS_NRF24_2` on single-radio boards or when GPIO 41/42 are used by other hardware. Both radios share the `SPI2_HOST` data/clock lines (`MOSI=11`, `SCK=12`, `MISO=13`; default 8 MHz) under `nrf24_lab_bus_lock()` mutex protection, with independent, software-driven `CSN` lines and dedicated `CE` pins. Both modules **must** be powered via 5V AMS1117 socket adapters fed from `5V (VIN)` with `100 uF` + `0.1 uF` decoupling capacitors.
 
 | Adapter Pin | Signal | NRF24 #1 (GPIO / Header) | NRF24 #2 (GPIO / Header) | Notes |
 |---:|---|---|---|---|

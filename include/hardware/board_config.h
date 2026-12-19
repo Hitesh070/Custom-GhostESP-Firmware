@@ -49,7 +49,7 @@ extern "C" {
 #ifdef CONFIG_NRF24_SPI_CLOCK_HZ
 #define BOARD_RF_SPI_CLOCK_HZ       CONFIG_NRF24_SPI_CLOCK_HZ
 #else
-#define BOARD_RF_SPI_CLOCK_HZ       2000000
+#define BOARD_RF_SPI_CLOCK_HZ       8000000
 #endif
 
 /* --- Second RF Radio on Shared SPI2 (NRF24L01+ #2) --- */

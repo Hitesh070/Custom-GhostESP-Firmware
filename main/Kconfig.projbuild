@@ -1037,6 +1037,7 @@ menu "Ghost ESP Options"
                 default y
                 help
                     Enable a second NRF24L01+ radio sharing SPI2_HOST with dedicated CSN and CE pins.
+                    Disable this on single-radio boards or when GPIO 41/42 are used for other hardware.
 
             config NRF24_2_CSN_PIN
                 int "NRF24 #2 CSN Pin"
@@ -1055,7 +1056,7 @@ menu "Ghost ESP Options"
             config NRF24_SPI_CLOCK_HZ
                 int "NRF24 SPI Clock (Hz)"
                 range 1000000 10000000
-                default 2000000
+                default 8000000
                 depends on HAS_NRF24
                 help
                     SPI clock used to communicate with the NRF24L01 module.

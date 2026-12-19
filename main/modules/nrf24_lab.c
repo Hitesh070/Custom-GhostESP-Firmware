@@ -150,7 +150,7 @@ static void idle_nrf24_pins(void) {
     gpio_config_t cs_cfg = {
         .pin_bit_mask = cs_mask,
         .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
@@ -174,6 +174,14 @@ static void idle_nrf24_pins(void) {
 #endif
 }
 
+static inline void radio_select(nrf24_radio_id_t id) {
+    gpio_set_level(radio_cs_pin(id), 0);
+}
+
+static inline void radio_deselect(nrf24_radio_id_t id) {
+    gpio_set_level(radio_cs_pin(id), 1);
+}
+
 static uint8_t spi_read_reg_radio(nrf24_radio_id_t id, uint8_t reg) {
     if (id >= NRF24_RADIO_MAX || !s_spi_devs[id]) return 0xFF;
 
@@ -185,7 +193,9 @@ static uint8_t spi_read_reg_radio(nrf24_radio_id_t id, uint8_t reg) {
         .tx_buffer = tx,
         .rx_buffer = rx,
     };
+    radio_select(id);
     esp_err_t err = spi_device_polling_transmit(s_spi_devs[id], &t);
+    radio_deselect(id);
     if (err != ESP_OK) return 0xFF;
     return rx[1];
 }
@@ -198,7 +208,9 @@ static void spi_write_reg_radio(nrf24_radio_id_t id, uint8_t reg, uint8_t val) {
         .length = 16,
         .tx_buffer = tx,
     };
+    radio_select(id);
     spi_device_polling_transmit(s_spi_devs[id], &t);
+    radio_deselect(id);
 }
 
 static void spi_send_cmd_radio(nrf24_radio_id_t id, uint8_t cmd) {
@@ -208,7 +220,9 @@ static void spi_send_cmd_radio(nrf24_radio_id_t id, uint8_t cmd) {
         .length = 8,
         .tx_buffer = &cmd,
     };
+    radio_select(id);
     spi_device_polling_transmit(s_spi_devs[id], &t);
+    radio_deselect(id);
 }
 
 static void spi_read_buf_radio(nrf24_radio_id_t id, uint8_t reg, uint8_t *buf, size_t len) {
@@ -222,7 +236,10 @@ static void spi_read_buf_radio(nrf24_radio_id_t id, uint8_t reg, uint8_t *buf, s
         .tx_buffer = tx,
         .rx_buffer = rx,
     };
-    if (spi_device_polling_transmit(s_spi_devs[id], &t) == ESP_OK) {
+    radio_select(id);
+    esp_err_t err = spi_device_polling_transmit(s_spi_devs[id], &t);
+    radio_deselect(id);
+    if (err == ESP_OK) {
         memcpy(buf, &rx[1], len);
     }
 }
@@ -236,7 +253,9 @@ static void spi_write_buf_radio(nrf24_radio_id_t id, uint8_t reg, const uint8_t 
         .length = (uint32_t)((len + 1) * 8),
         .tx_buffer = tx,
     };
+    radio_select(id);
     spi_device_polling_transmit(s_spi_devs[id], &t);
+    radio_deselect(id);
 }
 
 static void spi_read_payload_radio(nrf24_radio_id_t id, uint8_t *buf, size_t len) {
@@ -250,7 +269,10 @@ static void spi_read_payload_radio(nrf24_radio_id_t id, uint8_t *buf, size_t len
         .tx_buffer = tx,
         .rx_buffer = rx,
     };
-    if (spi_device_polling_transmit(s_spi_devs[id], &t) == ESP_OK) {
+    radio_select(id);
+    esp_err_t err = spi_device_polling_transmit(s_spi_devs[id], &t);
+    radio_deselect(id);
+    if (err == ESP_OK) {
         memcpy(buf, &rx[1], len);
     }
 }
@@ -264,7 +286,9 @@ static void spi_write_payload_radio(nrf24_radio_id_t id, const uint8_t *buf, siz
         .length = (uint32_t)((len + 1) * 8),
         .tx_buffer = tx,
     };
+    radio_select(id);
     spi_device_polling_transmit(s_spi_devs[id], &t);
+    radio_deselect(id);
 }
 
 /* ========================================================================= */
@@ -298,9 +322,6 @@ esp_err_t nrf24_lab_init(void) {
         return err;
     }
 
-    /* Keep weak internal pull-down on MISO so disconnected radios never float 0xFF */
-    gpio_set_pull_mode(BOARD_PIN_RF_SPI_MISO, GPIO_PULLDOWN_ONLY);
-
     for (int i = 0; i < NRF24_RADIO_MAX; i++) {
         nrf24_radio_id_t id = (nrf24_radio_id_t)i;
         if (!radio_is_enabled(id) || s_spi_devs[id] != NULL) {
@@ -311,7 +332,7 @@ esp_err_t nrf24_lab_init(void) {
             .address_bits = 0,
             .clock_speed_hz = BOARD_RF_SPI_CLOCK_HZ,
             .mode = 0,
-            .spics_io_num = radio_cs_pin(id),
+            .spics_io_num = -1,
             .queue_size = 1,
         };
         err = spi_bus_add_device(BOARD_RF_SPI_HOST, &dev_cfg, &s_spi_devs[id]);
