@@ -489,12 +489,12 @@ class EspSdrClient:
             except (OSError, serial.SerialException):
                 self._streaming = False
         if self._thread:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=0.6)
             self._thread = None
         self._streaming = False
         with self._lock:
             try:
-                self._resync_locked(timeout=1.5)
+                self._resync_locked(timeout=0.6)
             except (OSError, serial.SerialException):
                 self._streaming = False
 
@@ -513,64 +513,62 @@ class EspSdrClient:
             self._streaming = False
             return
         old_to = ser.timeout
-        ser.timeout = 0.25
+        ser.timeout = 0.05
         frame_len = 28 + expected_bins + 4
+        rx = bytearray()
         try:
             while not self._stop_evt.is_set() and ser.is_open:
-                magic = self._read_exact(4)
-                if not magic:
+                avail = ser.in_waiting
+                chunk = ser.read(max(4096, avail) if avail else 4096)
+                if not chunk:
                     continue
-                if magic == SPC1_MAGIC:
-                    rest = self._read_exact(frame_len - 4)
-                    if len(rest) != frame_len - 4:
-                        break
-                    frame = decode_spc1_frame(
-                        magic + rest,
-                        center_mhz=self.center_mhz,
-                        sample_rate_hz=self.sample_rate_hz,
-                        dc_mode=self.dc_mode,
-                    )
-                    if frame and self.on_spectrum:
-                        self.on_spectrum(frame)
-                elif magic == SPS1_MAGIC:
-                    rest = self._read_exact(36)
-                    if len(rest) != 36:
-                        break
-                    stats = decode_sps1_stats(magic + rest)
-                    if stats and self.on_stats:
-                        self.on_stats(stats)
-                elif magic == b"SPEC":
-                    _ = ser.readline()
-                    break
-                else:
-                    # Resync byte-by-byte toward next magic header
-                    buf = bytearray(magic)
-                    while not self._stop_evt.is_set() and ser.is_open:
-                        b = ser.read(1)
-                        if not b:
+                rx.extend(chunk)
+                # Parse as many complete frames as are buffered
+                pos = 0
+                buf_len = len(rx)
+                while not self._stop_evt.is_set() and buf_len - pos >= 4:
+                    magic = bytes(rx[pos : pos + 4])
+                    if magic == SPC1_MAGIC:
+                        if buf_len - pos < frame_len:
                             break
-                        buf.extend(b)
-                        if len(buf) > 4:
-                            buf.pop(0)
-                        if bytes(buf) in (SPC1_MAGIC, SPS1_MAGIC, b"SPEC"):
-                            if bytes(buf) == b"SPEC":
-                                _ = ser.readline()
-                                return
-                            if bytes(buf) == SPS1_MAGIC:
-                                rest = self._read_exact(36)
-                                stats = decode_sps1_stats(SPS1_MAGIC + rest) if len(rest) == 36 else None
-                                if stats and self.on_stats:
-                                    self.on_stats(stats)
-                            else:
-                                rest = self._read_exact(frame_len - 4)
-                                frame = (
-                                    decode_spc1_frame(SPC1_MAGIC + rest, self.center_mhz, self.sample_rate_hz, self.dc_mode)
-                                    if len(rest) == frame_len - 4
-                                    else None
-                                )
-                                if frame and self.on_spectrum:
-                                    self.on_spectrum(frame)
+                        raw = bytes(rx[pos : pos + frame_len])
+                        pos += frame_len
+                        frame = decode_spc1_frame(
+                            raw,
+                            center_mhz=self.center_mhz,
+                            sample_rate_hz=self.sample_rate_hz,
+                            dc_mode=self.dc_mode,
+                        )
+                        if frame and self.on_spectrum:
+                            self.on_spectrum(frame)
+                    elif magic == SPS1_MAGIC:
+                        if buf_len - pos < 40:
                             break
+                        raw = bytes(rx[pos : pos + 40])
+                        pos += 40
+                        stats = decode_sps1_stats(raw)
+                        if stats and self.on_stats:
+                            self.on_stats(stats)
+                    elif magic == b"SPEC":
+                        nl = rx.find(b"\n", pos)
+                        if nl == -1:
+                            break
+                        self._streaming = False
+                        return
+                    else:
+                        # Jump straight to the next known magic header
+                        i1 = rx.find(SPC1_MAGIC, pos + 1)
+                        i2 = rx.find(SPS1_MAGIC, pos + 1)
+                        i3 = rx.find(b"SPEC", pos + 1)
+                        cands = [i for i in (i1, i2, i3) if i != -1]
+                        if not cands:
+                            pos = max(pos, buf_len - 3)
+                            break
+                        pos = min(cands)
+                if pos:
+                    del rx[:pos]
+                if len(rx) > 65536:
+                    del rx[:-frame_len]
         except (OSError, RuntimeError, ValueError, serial.SerialException) as exc:
             if self.on_error and not self._stop_evt.is_set():
                 self.on_error(str(exc))

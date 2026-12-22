@@ -61,7 +61,6 @@ from dsp import (
     smooth_spectrum,
 )
 from espsdr_client import (
-    RATE_CODE_HZ,
     EspSdrClient,
     EspSdrSpectrumFrame,
     EspSdrStats,
@@ -314,11 +313,15 @@ class GhostCommandCenterWindow(QMainWindow):
         self.signals.sdr_error.connect(self._on_espsdr_error_ui)
 
         self.espsdr = EspSdrClient(
-            on_spectrum=self.signals.sdr_spectrum.emit,
+            on_spectrum=self._on_espsdr_spectrum_bg,
             on_stats=self.signals.sdr_stats.emit,
             on_status=self.signals.sdr_status.emit,
             on_error=self.signals.sdr_error.emit,
         )
+        self._sdr_gain_timer = QTimer(self)
+        self._sdr_gain_timer.setSingleShot(True)
+        self._sdr_gain_timer.setInterval(100)
+        self._sdr_gain_timer.timeout.connect(self._espsdr_apply_gain)
         self._sdr_frame_count: int = 0
         self._sdr_rate_ts: float = time.monotonic()
         self._sdr_rate_frames: int = 0
@@ -385,6 +388,15 @@ class GhostCommandCenterWindow(QMainWindow):
         tb = QHBoxLayout(top_bar)
         tb.setContentsMargins(18, 8, 18, 8)
         tb.setSpacing(12)
+
+        self.btn_toggle_sidebar = QPushButton("☰")
+        self.btn_toggle_sidebar.setObjectName("GhostBtn")
+        self.btn_toggle_sidebar.setFixedWidth(34)
+        self.btn_toggle_sidebar.setToolTip("Collapse / expand sidebar (Ctrl+B)")
+        self.btn_toggle_sidebar.clicked.connect(self._toggle_sidebar)
+        tb.addWidget(self.btn_toggle_sidebar, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._sidebar_shortcut = QShortcut(QKeySequence("Ctrl+B"), self)
+        self._sidebar_shortcut.activated.connect(self._toggle_sidebar)
 
         mark = QLabel("◈")
         mark.setObjectName("BrandMark")
@@ -457,6 +469,7 @@ class GhostCommandCenterWindow(QMainWindow):
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(252)
+        self.sidebar = sidebar
         sb_wrap = QVBoxLayout(sidebar)
         sb_wrap.setContentsMargins(0, 0, 0, 0)
         sb_wrap.setSpacing(0)
@@ -471,7 +484,7 @@ class GhostCommandCenterWindow(QMainWindow):
         self.nav_search.textChanged.connect(self._filter_nav)
         search_lay.addWidget(self.nav_search)
         self.nav_search_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
-        self.nav_search_shortcut.activated.connect(self.nav_search.setFocus)
+        self.nav_search_shortcut.activated.connect(self._focus_nav_search)
         sb_wrap.addWidget(search_wrap)
 
         self.nav_scroll = QScrollArea()
@@ -497,6 +510,18 @@ class GhostCommandCenterWindow(QMainWindow):
         sb_wrap.addWidget(footer_wrap)
 
         body.addWidget(sidebar)
+
+    def _toggle_sidebar(self) -> None:
+        if hasattr(self, "sidebar"):
+            vis = not self.sidebar.isVisible()
+            self.sidebar.setVisible(vis)
+            if hasattr(self, "btn_toggle_sidebar"):
+                self.btn_toggle_sidebar.setText("☰" if vis else "▸")
+
+    def _focus_nav_search(self) -> None:
+        if hasattr(self, "sidebar") and not self.sidebar.isVisible():
+            self._toggle_sidebar()
+        self.nav_search.setFocus()
 
     def _build_sidebar_nav(self) -> None:
         for group in NAV_GROUPS:
@@ -3483,7 +3508,7 @@ class GhostCommandCenterWindow(QMainWindow):
     def _espsdr_on_gain_slider(self, val: int) -> None:
         self.sdr_gain_lbl.setText(f"{val} / {self.sdr_gain_slider.maximum()}")
         if self.sdr_gain_mode.currentText() == "Manual":
-            self._espsdr_apply_gain()
+            self._sdr_gain_timer.start()
 
     def _espsdr_apply_gain(self) -> None:
         if not self.espsdr.connected:
@@ -3576,7 +3601,8 @@ class GhostCommandCenterWindow(QMainWindow):
             if was_streaming and self.sdr_spec_btn.isChecked():
                 self._espsdr_start_spectrum()
 
-    def _on_espsdr_spectrum_ui(self, frame: EspSdrSpectrumFrame) -> None:
+    def _on_espsdr_spectrum_bg(self, frame: EspSdrSpectrumFrame) -> None:
+        """Runs on serial reader thread: zero Qt signal flood; widget paints at 30 FPS."""
         self._sdr_frame_count += 1
         self._sdr_rate_frames += 1
         self._sdr_rate_bytes += frame.bytes_on_wire
@@ -3589,31 +3615,40 @@ class GhostCommandCenterWindow(QMainWindow):
             self._sdr_rate_frames = 0
             self._sdr_rate_bytes = 0
 
+        if not hasattr(self, "sdr_websdr"):
+            return
         span_mhz = frame.sample_rate_hz / 1_000_000.0
         start_ghz = (frame.center_mhz - span_mhz / 2.0) / 1000.0
         center_ghz = frame.center_mhz / 1000.0
         stop_ghz = (frame.center_mhz + span_mhz / 2.0) / 1000.0
         rbw_khz = (frame.sample_rate_hz / max(1, frame.fft_bins)) * 1.44 / 1000.0
         det_str = "max-hold" if frame.is_max_det else "average"
-        cov_str = f"FFT on {self._sdr_last_stats.coverage_pct:.0f}% of samples" if self._sdr_last_stats else "continuous capture"
-        div_db = (self.sdr_ref_spin.value() - self.sdr_floor_spin.value()) / 4.0
+        st_obj = self._sdr_last_stats
+        cov_str = f"FFT on {st_obj.coverage_pct:.0f}% of samples" if st_obj else "continuous capture"
+        ref_db = self.sdr_websdr.ref_db
+        floor_db = self.sdr_websdr.floor_db
+        div_db = (ref_db - floor_db) / 4.0
+        chip_msps = frame.sample_rate_hz // 1_000_000
         self.sdr_websdr.update_trace(
             freqs_mhz=frame.freqs_mhz,
             power=frame.power_dbfs,
             meta_line1=(
                 f"Start {start_ghz:.6f} GHz   Center {center_ghz:.6f} GHz   Span {span_mhz:.3f} MHz   "
                 f"Stop {stop_ghz:.6f} GHz   RBW {rbw_khz:.1f} kHz   Bins {frame.fft_bins}   "
-                f"Ref {self.sdr_ref_spin.value()} dBFS   Div {div_db:.1f} dB   Det {det_str}"
+                f"Ref {ref_db:.0f} dBFS   Div {div_db:.1f} dB   Det {det_str}"
             ),
             meta_line2=(
                 f"Seq #{frame.seq}  ·  {frame.fft_count} FFT/frame  ·  Drops {frame.drops_total}  ·  Mode SPEC on-chip"
             ),
             stats_line=(
                 f"{self._sdr_last_spec_rate:.0f} spectra/s   ·   "
-                f"{self._sdr_last_kbs:.0f} kB/s over USB · {RATE_CODE_HZ.get(int(self.sdr_rate_combo.currentData()), 80_000_000)//1_000_000} MS/s on chip · {cov_str}   ·   "
+                f"{self._sdr_last_kbs:.0f} kB/s over USB · {chip_msps} MS/s on chip · {cov_str}   ·   "
                 f"{frame.peak_mhz:.4f} peak MHz   ·   #{self._sdr_frame_count}"
             ),
         )
+
+    def _on_espsdr_spectrum_ui(self, frame: EspSdrSpectrumFrame) -> None:
+        self._on_espsdr_spectrum_bg(frame)
 
     def _on_espsdr_stats_ui(self, stats: EspSdrStats) -> None:
         self._sdr_last_stats = stats
