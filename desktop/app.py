@@ -270,6 +270,7 @@ def make_scroll_card(title: str) -> tuple[QFrame, QVBoxLayout]:
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     inner = QWidget()
     inner.setObjectName("RailInner")
     layout = QVBoxLayout(inner)
@@ -491,6 +492,7 @@ class GhostCommandCenterWindow(QMainWindow):
         self.nav_scroll.setWidgetResizable(True)
         self.nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         sb_inner = QWidget()
         sb_inner.setObjectName("SidebarInner")
         self.sb_layout = QVBoxLayout(sb_inner)
@@ -1793,42 +1795,41 @@ class GhostCommandCenterWindow(QMainWindow):
         body = QHBoxLayout()
         body.setSpacing(10)
 
-        ctrl_scroll = QScrollArea()
-        ctrl_scroll.setWidgetResizable(True)
-        ctrl_scroll.setFixedWidth(262)
-        ctrl_scroll.setStyleSheet(
-            f"QScrollArea {{ background: {WS_PANEL}; border: 1px solid {WS_BORDER}; border-radius: 8px; }}"
+        ctrl_frame = QFrame()
+        ctrl_frame.setFixedWidth(286)
+        ctrl_frame.setStyleSheet(
+            f"QFrame {{ background: {WS_PANEL}; border: 1px solid {WS_BORDER}; border-radius: 8px; }}"
+            f"QLabel {{ border: none; }}"
+            f"QCheckBox {{ color: {WS_TEXT}; font-size: 11px; border: none; }}"
         )
-        ctrl_inner = QWidget()
-        ctrl_inner.setStyleSheet(f"background: {WS_PANEL};")
-        cl = QVBoxLayout(ctrl_inner)
-        cl.setContentsMargins(12, 12, 12, 12)
-        cl.setSpacing(8)
+        cl = QVBoxLayout(ctrl_frame)
+        cl.setContentsMargins(10, 8, 10, 8)
+        cl.setSpacing(5)
 
         def _lbl(text: str) -> QLabel:
             lb = QLabel(text)
-            lb.setStyleSheet(f"color: {WS_MUTED}; font-size: 11px;")
+            lb.setStyleSheet(f"color: {WS_MUTED}; font-size: 10px; border: none;")
             return lb
 
         cl.addWidget(_lbl("Center frequency (MHz)"))
+        freq_row = QHBoxLayout()
+        freq_row.setSpacing(6)
         self.sdr_freq_spin = QSpinBox()
         self.sdr_freq_spin.setRange(100, 6000)
         self.sdr_freq_spin.setValue(2426)
         self.sdr_freq_spin.valueChanged.connect(self._espsdr_apply_freq)
-        cl.addWidget(self.sdr_freq_spin)
-
-        band_row = QHBoxLayout()
-        self.sdr_band_24 = QPushButton("2.4 GHz")
+        freq_row.addWidget(self.sdr_freq_spin, 2)
+        self.sdr_band_24 = QPushButton("2.4G")
         self.sdr_band_24.setStyleSheet(
-            f"QPushButton {{ background: {WS_GREEN_SOFT}; color: {WS_TEXT}; border: 1px solid {WS_GREEN}; border-radius: 5px; padding: 3px 8px; }}"
+            f"QPushButton {{ background: {WS_GREEN_SOFT}; color: {WS_TEXT}; border: 1px solid {WS_GREEN}; border-radius: 5px; padding: 3px 6px; }}"
         )
         self.sdr_band_24.clicked.connect(lambda: self.sdr_freq_spin.setValue(2426))
-        self.sdr_band_55 = QPushButton("5.5 GHz")
+        self.sdr_band_55 = QPushButton("5.5G")
         self.sdr_band_55.setEnabled(False)
         self.sdr_band_55.setToolTip("ESP32-S3 RF front-end is 2.4 GHz only (5 GHz requires ESP32-C5)")
-        band_row.addWidget(self.sdr_band_24)
-        band_row.addWidget(self.sdr_band_55)
-        cl.addLayout(band_row)
+        freq_row.addWidget(self.sdr_band_24, 1)
+        freq_row.addWidget(self.sdr_band_55, 1)
+        cl.addLayout(freq_row)
 
         cl.addWidget(_lbl("0 Hz (zero-IF)"))
         self.sdr_dc_combo = QComboBox()
@@ -1851,7 +1852,7 @@ class GhostCommandCenterWindow(QMainWindow):
         g_hdr.addWidget(_lbl("Manual gain index"))
         g_hdr.addStretch(1)
         self.sdr_gain_lbl = QLabel("32 / 82")
-        self.sdr_gain_lbl.setStyleSheet(f"color: {WS_TEXT}; font-family: monospace; font-size: 11px;")
+        self.sdr_gain_lbl.setStyleSheet(f"color: {WS_TEXT}; font-family: monospace; font-size: 10px; border: none;")
         g_hdr.addWidget(self.sdr_gain_lbl)
         cl.addLayout(g_hdr)
 
@@ -1862,16 +1863,18 @@ class GhostCommandCenterWindow(QMainWindow):
         cl.addWidget(self.sdr_gain_slider)
 
         cl.addWidget(_lbl("Analog bandwidth (MHz)"))
+        bw_row = QHBoxLayout()
+        bw_row.setSpacing(6)
         self.sdr_bw_spin = QSpinBox()
         self.sdr_bw_spin.setRange(1, 60)
         self.sdr_bw_spin.setValue(50)
         self.sdr_bw_spin.valueChanged.connect(self._espsdr_apply_bw)
-        cl.addWidget(self.sdr_bw_spin)
-
+        bw_row.addWidget(self.sdr_bw_spin, 1)
         self.sdr_bw_wide_chk = QCheckBox("Wide open")
         self.sdr_bw_wide_chk.setChecked(True)
         self.sdr_bw_wide_chk.toggled.connect(self._espsdr_apply_bw)
-        cl.addWidget(self.sdr_bw_wide_chk)
+        bw_row.addWidget(self.sdr_bw_wide_chk)
+        cl.addLayout(bw_row)
 
         cl.addWidget(_lbl("Sample rate / nominal span"))
         self.sdr_rate_combo = QComboBox()
@@ -1885,27 +1888,36 @@ class GhostCommandCenterWindow(QMainWindow):
         self.sdr_spec_btn = QPushButton("On-Chip Spectrum")
         self.sdr_spec_btn.setCheckable(True)
         self.sdr_spec_btn.setStyleSheet(
-            f"QPushButton {{ background: {WS_GREEN_SOFT}; color: {WS_TEXT}; border: 1px solid {WS_GREEN}; border-radius: 6px; padding: 6px; font-weight: bold; }}"
+            f"QPushButton {{ background: {WS_GREEN_SOFT}; color: {WS_TEXT}; border: 1px solid {WS_GREEN}; border-radius: 6px; padding: 5px; font-weight: bold; }}"
             f"QPushButton:checked {{ background: {WS_GREEN}; color: #07120c; }}"
         )
         self.sdr_spec_btn.toggled.connect(self._espsdr_toggle_spectrum)
         cl.addWidget(self.sdr_spec_btn)
 
-        cl.addWidget(_lbl("FFT bins"))
+        fft_hdr = QHBoxLayout()
+        fft_hdr.addWidget(_lbl("FFT bins"))
+        fft_hdr.addWidget(_lbl("Detector"))
+        cl.addLayout(fft_hdr)
+        fft_row = QHBoxLayout()
+        fft_row.setSpacing(6)
         self.sdr_bins_combo = QComboBox()
         self.sdr_bins_combo.addItems(["256", "512", "1024", "2048"])
         self.sdr_bins_combo.setCurrentText("2048")
         self.sdr_bins_combo.currentTextChanged.connect(self._espsdr_restart_if_streaming)
-        cl.addWidget(self.sdr_bins_combo)
-
-        cl.addWidget(_lbl("Detector"))
         self.sdr_det_combo = QComboBox()
         self.sdr_det_combo.addItem("average", 0)
         self.sdr_det_combo.addItem("max-hold", 1)
         self.sdr_det_combo.currentIndexChanged.connect(self._espsdr_restart_if_streaming)
-        cl.addWidget(self.sdr_det_combo)
+        fft_row.addWidget(self.sdr_bins_combo, 1)
+        fft_row.addWidget(self.sdr_det_combo, 1)
+        cl.addLayout(fft_row)
 
+        rng_hdr = QHBoxLayout()
+        rng_hdr.addWidget(_lbl("Floor (dBFS)"))
+        rng_hdr.addWidget(_lbl("Ref (dBFS)"))
+        cl.addLayout(rng_hdr)
         rng_row = QHBoxLayout()
+        rng_row.setSpacing(6)
         self.sdr_floor_spin = QSpinBox()
         self.sdr_floor_spin.setRange(-120, 0)
         self.sdr_floor_spin.setValue(-84)
@@ -1916,19 +1928,20 @@ class GhostCommandCenterWindow(QMainWindow):
         self.sdr_ref_spin.setValue(-30)
         self.sdr_ref_spin.setSuffix(" dB")
         self.sdr_ref_spin.valueChanged.connect(self._espsdr_apply_range)
-        rng_row.addWidget(self.sdr_floor_spin)
-        rng_row.addWidget(self.sdr_ref_spin)
+        rng_row.addWidget(self.sdr_floor_spin, 1)
+        rng_row.addWidget(self.sdr_ref_spin, 1)
         cl.addLayout(rng_row)
 
         cl.addWidget(_lbl("Raw IQ Capture (CAP16 / CAP20)"))
         iq_row = QHBoxLayout()
+        iq_row.setSpacing(6)
         self.sdr_iq_samples = QComboBox()
         self.sdr_iq_samples.addItems(["4096", "8192", "16380"])
         self.sdr_iq_samples.setCurrentText("16380")
         self.sdr_iq_bits = QComboBox()
         self.sdr_iq_bits.addItems(["16-bit", "20-bit"])
-        iq_row.addWidget(self.sdr_iq_samples)
-        iq_row.addWidget(self.sdr_iq_bits)
+        iq_row.addWidget(self.sdr_iq_samples, 1)
+        iq_row.addWidget(self.sdr_iq_bits, 1)
         cl.addLayout(iq_row)
 
         b_cap = QPushButton("Capture & Save IQ (.cf32/.npy)")
@@ -1940,8 +1953,7 @@ class GhostCommandCenterWindow(QMainWindow):
         cl.addWidget(b_clr)
 
         cl.addStretch(1)
-        ctrl_scroll.setWidget(ctrl_inner)
-        body.addWidget(ctrl_scroll)
+        body.addWidget(ctrl_frame)
 
         self.sdr_websdr = WebSdrDisplayWidget(
             title_top="Power spectrum",
