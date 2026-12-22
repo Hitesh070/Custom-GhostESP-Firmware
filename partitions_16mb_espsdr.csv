@@ -1,0 +1,13 @@
+# 16MB dual-boot partition table for 7Semi ESP32-S3-WROOM-1-N16R8
+# Keeps nvs at 0x9000 (size 0x7000) to preserve existing GhostESP NVS data.
+# ota_0: Custom GhostESP Firmware (5 MB)
+# ota_1: ESPARGOS/esp-sdr native ESP32-S3 firmware (2 MB)
+# Remaining ~8.8 MB reserved for future FAT/SPIFFS storage.
+#
+# Name,     Type, SubType,  Offset,   Size,     Flags
+nvs,        data, nvs,      0x9000,   0x7000,
+otadata,    data, ota,      0x10000,  0x2000,
+phy_init,   data, phy,      0x12000,  0x1000,
+ota_0,      app,  ota_0,    0x20000,  0x500000,
+ota_1,      app,  ota_1,    0x520000, 0x200000,
+coredump,   data, coredump, 0x720000, 0x20000,

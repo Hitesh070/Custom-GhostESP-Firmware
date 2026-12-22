@@ -89,7 +89,7 @@ def test_every_command_button_connected_and_offline_safe(tmp_path, monkeypatch, 
         assert len(all_buttons) >= 60
         for btn in all_buttons:
             txt = btn.text()
-            if btn in win.nav_buttons or txt in ("CONNECT", "DISCONNECT", "Refresh", "Screenshot", "Color Picker") or "Export" in txt:
+            if btn in win.nav_buttons or txt in ("CONNECT", "DISCONNECT", "Boot ESP-SDR", "Connect SDR", "Return to GhostESP", "Refresh", "Screenshot", "Color Picker") or "Export" in txt:
                 continue
             btn.click()
         # Verify representative commands were queued

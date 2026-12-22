@@ -39,3 +39,4 @@ desktop/*.db
 desktop/dist/
 desktop/build_pyi/
 .codex-attachments/
+external/

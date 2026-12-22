@@ -702,6 +702,8 @@ void handle_help(int argc, char **argv) {
         glog("    View or apply research configuration presets.\n\n");
         glog("ghost [status|matrix|radar|companion|selftest|achievements|easteregg|version]\n");
         glog("    Developer telemetry, live radar summary, achievements & build info.\n\n");
+        glog("sdrboot [enter|status]\n");
+        glog("    Switch boot partition to native ESPARGOS/esp-sdr (ota_1) and reboot. Hold BOOT or send GHOST to return.\n\n");
         return;
     }
     

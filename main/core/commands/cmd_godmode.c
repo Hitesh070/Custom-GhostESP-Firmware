@@ -7,6 +7,11 @@
 #include "modules/temp_monitor.h"
 #include "core/serial_manager.h"
 #include "core/glog.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -318,4 +323,44 @@ void handle_temp_cmd(int argc, char **argv) {
     } else {
         glog("Usage: temp [status|c|f|interval <ms>|history|reset|json]\n");
     }
+}
+
+void handle_sdrboot_cmd(int argc, char **argv) {
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *boot_part = esp_ota_get_boot_partition();
+    const esp_partition_t *sdr_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
+
+    if (argc >= 2 && strcmp(argv[1], "status") == 0) {
+        glog("[SDRBOOT] running=%s@0x%06lx boot=%s@0x%06lx espsdr=%s@0x%06lx\n",
+             running ? running->label : "none",
+             running ? (unsigned long)running->address : 0UL,
+             boot_part ? boot_part->label : "none",
+             boot_part ? (unsigned long)boot_part->address : 0UL,
+             sdr_part ? sdr_part->label : "missing",
+             sdr_part ? (unsigned long)sdr_part->address : 0UL);
+        return;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "enter") != 0 && strcmp(argv[1], "sdr") != 0) {
+        glog("Usage: sdrboot [enter|status]\n");
+        return;
+    }
+
+    if (!sdr_part) {
+        glog("[-] ESP-SDR partition (ota_1) not found. Flash 16MB dual-boot partition table first.\n");
+        return;
+    }
+
+    esp_err_t err = esp_ota_set_boot_partition(sdr_part);
+    if (err != ESP_OK) {
+        glog("[-] esp_ota_set_boot_partition(ota_1) failed: %s\n", esp_err_to_name(err));
+        return;
+    }
+
+    glog("[+] Switching boot partition to ESP-SDR (%s @ 0x%06lx) and rebooting...\n",
+         sdr_part->label, (unsigned long)sdr_part->address);
+    glog("[+] Hold BOOT (GPIO 0) on reset or send 'GHOST' over USB to return to GhostESP.\n");
+    vTaskDelay(pdMS_TO_TICKS(150));
+    esp_restart();
 }

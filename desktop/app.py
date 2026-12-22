@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 # isort: split
 
+import numpy as np
 from database import GhostDatabase
 from dsp import (
     analyze_spectrum_metrics,
@@ -58,6 +59,13 @@ from dsp import (
     process_waterfall_matrix,
     recommend_wifi_channel,
     smooth_spectrum,
+)
+from espsdr_client import (
+    RATE_CODE_HZ,
+    EspSdrClient,
+    EspSdrSpectrumFrame,
+    EspSdrStats,
+    save_iq_file,
 )
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
@@ -75,6 +83,15 @@ from theme import (
     THEME_LABELS,
     THEME_ORDER,
     apply_theme,
+)
+from websdr_widget import (
+    WS_BORDER,
+    WS_GREEN,
+    WS_GREEN_SOFT,
+    WS_MUTED,
+    WS_PANEL,
+    WS_TEXT,
+    WebSdrDisplayWidget,
 )
 
 PINOUT_ROWS = [
@@ -108,6 +125,7 @@ COMMON_COMMANDS = [
     "profile list", "profile apply 0", "profile apply 1", "profile apply 2",
     "ghost status", "ghost radar", "ghost achievements", "ghost version",
     "sd status", "sd list", "badusb list", "usbkbd status", "irpin", "nfctest", "coredump",
+    "sdrboot", "sdrboot status",
 ]
 
 # Page metadata drives the grouped sidebar, page headers and breadcrumbs.
@@ -125,7 +143,7 @@ VIEW_META = [
     ("NRF24 RF Spectrum", "RF LAB", "∿", "Dual NRF24L01 real-time 2.4 GHz spectrum analysis."),
     ("NRF24 Waterfall", "RF LAB", "▥", "Time-frequency spectrogram with synchronised power trace."),
     ("NRF24 Signal Capture", "RF LAB", "⟐", "2.4 GHz packet capture, protocol decode and PCAP export."),
-    ("SDR Interface", "RF LAB", "◍", "External SDR host integration with honest hardware gating."),
+    ("ESP-WebSDR (2.4 GHz)", "RF LAB", "∿", "Native ESPARGOS/esp-sdr dual-boot spectrum, waterfall & raw IQ capture."),
     ("IR / NFC / Sub-GHz", "RF LAB", "◇", "Peripheral controls for infrared, NFC and sub-GHz modules."),
     ("BadUSB / USB HID", "TOOLS", "⇥", "USB-OTG HID laboratory guarded by explicit confirmation."),
     ("SD & PCAP Storage", "TOOLS", "▦", "FATFS storage browser and PCAP capture management."),
@@ -160,6 +178,10 @@ class SerialSignals(QObject):
     line_received = Signal(str)
     status_changed = Signal(bool, str)
     mirror_packet = Signal(int, int, int, int, int, bytes)
+    sdr_spectrum = Signal(object)
+    sdr_stats = Signal(object)
+    sdr_status = Signal(str)
+    sdr_error = Signal(str)
 
 
 class MplChartWidget(QWidget):
@@ -286,6 +308,26 @@ class GhostCommandCenterWindow(QMainWindow):
         self.signals.line_received.connect(self._on_serial_line_ui)
         self.signals.status_changed.connect(self._on_status_changed_ui)
         self.signals.mirror_packet.connect(self._on_mirror_packet_ui)
+        self.signals.sdr_spectrum.connect(self._on_espsdr_spectrum_ui)
+        self.signals.sdr_stats.connect(self._on_espsdr_stats_ui)
+        self.signals.sdr_status.connect(self._on_espsdr_status_ui)
+        self.signals.sdr_error.connect(self._on_espsdr_error_ui)
+
+        self.espsdr = EspSdrClient(
+            on_spectrum=self.signals.sdr_spectrum.emit,
+            on_stats=self.signals.sdr_stats.emit,
+            on_status=self.signals.sdr_status.emit,
+            on_error=self.signals.sdr_error.emit,
+        )
+        self._sdr_frame_count: int = 0
+        self._sdr_rate_ts: float = time.monotonic()
+        self._sdr_rate_frames: int = 0
+        self._sdr_rate_bytes: int = 0
+        self._sdr_last_spec_rate: float = 0.0
+        self._sdr_last_kbs: float = 0.0
+        self._sdr_last_stats: EspSdrStats | None = None
+        self._last_iq_samples = None
+        self._nrf_spec_count: int = 0
 
         self.serial = GhostSerialTransceiver(
             on_line_callback=self.signals.line_received.emit,
@@ -545,7 +587,7 @@ class GhostCommandCenterWindow(QMainWindow):
         if hasattr(self, "nrf_wf_figure"):
             self.nrf_wf_figure.set_facecolor(PALETTE["bg_surface"])
             self._redraw_nrf_waterfall()
-        if hasattr(self, "nrf_chart"):
+        if hasattr(self, "nrf_websdr"):
             self.nrf_ema_state = None
             self._redraw_nrf_chart()
         if hasattr(self, "temp_chart"):
@@ -1323,11 +1365,16 @@ class GhostCommandCenterWindow(QMainWindow):
         body = QHBoxLayout()
         body.setSpacing(10)
 
-        # Left: Full-height filled spectrum canvas
-        plot_card, plot_l = make_card("2.4 GHz Carrier Power & Max-Hold Envelope")
-        self.nrf_chart = MplChartWidget("2.4 GHz Spectrum Trace (0 - 125 CH / 2400 - 2525 MHz)")
-        plot_l.addWidget(self.nrf_chart, 1)
-        body.addWidget(plot_card, 4)
+        # Left: ESP-WebSDR style stacked Power Spectrum + Waterfall
+        self.nrf_websdr = WebSdrDisplayWidget(
+            title_top="NRF24 Power spectrum (2.4 GHz ISM)",
+            title_wf="NRF24 Waterfall",
+            unit_label="%",
+            ref_db=100.0,
+            floor_db=0.0,
+            history_len=120,
+        )
+        body.addWidget(self.nrf_websdr, 4)
 
         # Right: Rigol-style instrument control rail
         ctrl_card, ctrl_l = make_scroll_card("Instrument Controls")
@@ -1672,28 +1719,215 @@ class GhostCommandCenterWindow(QMainWindow):
 
     def _view_sdr(self) -> QWidget:
         w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(14, 14, 14, 14)
-        card, cl = make_card("External Host SDR Interface")
-        badge = QLabel("EXTERNAL HARDWARE REQUIRED / NOT AN SDR MCU")
-        badge.setObjectName("BadgeSimulated")
-        cl.addWidget(badge, alignment=Qt.AlignmentFlag.AlignLeft)
+        root = QVBoxLayout(w)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(8)
 
-        info = self.sdr.get_info()
-        txt = QPlainTextEdit()
-        txt.setReadOnly(True)
-        txt.setPlainText(
-            f"Driver        : {info['driver']}\n"
-            f"Hardware      : {info['hardware']}\n"
-            f"Status        : {info['status']}\n"
-            f"Tuning Range  : {info['tuning_range']}\n\n"
-            "Architecture Notice:\n"
-            "  The 7Semi ESP32-S3 + NRF24L01+ front-end operates on 802.11 / BLE / ISM 2.4 GHz packets.\n"
-            "  True wideband I/Q demodulation requires an external USB SDR (RTL-SDR, HackRF One, BladeRF)\n"
-            "  attached to the host PC."
+        # ---- Top ESP-WebSDR Header Bar ----
+        hdr = QFrame()
+        hdr.setStyleSheet(
+            f"QFrame {{ background: {WS_PANEL}; border: 1px solid {WS_BORDER}; border-radius: 8px; }}"
         )
-        cl.addWidget(txt)
-        lay.addWidget(card)
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(12, 8, 12, 8)
+        hl.setSpacing(10)
+
+        logo = QLabel("ESP-WebSDR")
+        logo.setStyleSheet(
+            f"color: {WS_GREEN}; font-weight: bold; font-size: 14px; border: none;"
+        )
+        hl.addWidget(logo)
+        sub = QLabel("Raw IQ & On-Chip Spectrum (ESPARGOS/esp-sdr · ota_1)")
+        sub.setStyleSheet(f"color: {WS_MUTED}; font-size: 11px; border: none;")
+        hl.addWidget(sub)
+        hl.addStretch(1)
+
+        self.sdr_status_lbl = QLabel("● Disconnected")
+        self.sdr_status_lbl.setStyleSheet(f"color: {WS_MUTED}; font-size: 11px; border: none;")
+        hl.addWidget(self.sdr_status_lbl)
+
+        self.sdr_boot_btn = QPushButton("Boot ESP-SDR")
+        self.sdr_boot_btn.setToolTip("Set boot partition to ota_1 (ESP-SDR) and reboot ESP32-S3")
+        self.sdr_boot_btn.clicked.connect(self._espsdr_boot_partition)
+        hl.addWidget(self.sdr_boot_btn)
+
+        self.sdr_conn_btn = QPushButton("Connect SDR")
+        self.sdr_conn_btn.setStyleSheet(
+            f"QPushButton {{ background: {WS_GREEN}; color: #07120c; font-weight: bold; border-radius: 6px; padding: 5px 14px; }}"
+        )
+        self.sdr_conn_btn.clicked.connect(self._espsdr_toggle_connect)
+        hl.addWidget(self.sdr_conn_btn)
+
+        self.sdr_ghost_btn = QPushButton("Return to GhostESP")
+        self.sdr_ghost_btn.setToolTip("Send GHOST command to reboot back into ota_0 (GhostESP)")
+        self.sdr_ghost_btn.clicked.connect(self._espsdr_return_to_ghost)
+        hl.addWidget(self.sdr_ghost_btn)
+        root.addWidget(hdr)
+
+        # ---- Main Split: Left Control Rail + Right Spectrum/Waterfall ----
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
+        ctrl_scroll = QScrollArea()
+        ctrl_scroll.setWidgetResizable(True)
+        ctrl_scroll.setFixedWidth(262)
+        ctrl_scroll.setStyleSheet(
+            f"QScrollArea {{ background: {WS_PANEL}; border: 1px solid {WS_BORDER}; border-radius: 8px; }}"
+        )
+        ctrl_inner = QWidget()
+        ctrl_inner.setStyleSheet(f"background: {WS_PANEL};")
+        cl = QVBoxLayout(ctrl_inner)
+        cl.setContentsMargins(12, 12, 12, 12)
+        cl.setSpacing(8)
+
+        def _lbl(text: str) -> QLabel:
+            lb = QLabel(text)
+            lb.setStyleSheet(f"color: {WS_MUTED}; font-size: 11px;")
+            return lb
+
+        cl.addWidget(_lbl("Center frequency (MHz)"))
+        self.sdr_freq_spin = QSpinBox()
+        self.sdr_freq_spin.setRange(100, 6000)
+        self.sdr_freq_spin.setValue(2426)
+        self.sdr_freq_spin.valueChanged.connect(self._espsdr_apply_freq)
+        cl.addWidget(self.sdr_freq_spin)
+
+        band_row = QHBoxLayout()
+        self.sdr_band_24 = QPushButton("2.4 GHz")
+        self.sdr_band_24.setStyleSheet(
+            f"QPushButton {{ background: {WS_GREEN_SOFT}; color: {WS_TEXT}; border: 1px solid {WS_GREEN}; border-radius: 5px; padding: 3px 8px; }}"
+        )
+        self.sdr_band_24.clicked.connect(lambda: self.sdr_freq_spin.setValue(2426))
+        self.sdr_band_55 = QPushButton("5.5 GHz")
+        self.sdr_band_55.setEnabled(False)
+        self.sdr_band_55.setToolTip("ESP32-S3 RF front-end is 2.4 GHz only (5 GHz requires ESP32-C5)")
+        band_row.addWidget(self.sdr_band_24)
+        band_row.addWidget(self.sdr_band_55)
+        cl.addLayout(band_row)
+
+        cl.addWidget(_lbl("0 Hz (zero-IF)"))
+        self.sdr_dc_combo = QComboBox()
+        self.sdr_dc_combo.addItems(["fill DC bins", "notch DC", "raw"])
+        self.sdr_dc_combo.currentTextChanged.connect(self._espsdr_update_dc_display)
+        cl.addWidget(self.sdr_dc_combo)
+
+        self.sdr_dc_track_chk = QCheckBox("On-chip slow DC tracker (DC 1)")
+        self.sdr_dc_track_chk.setChecked(True)
+        self.sdr_dc_track_chk.toggled.connect(self._espsdr_apply_dc_tracker)
+        cl.addWidget(self.sdr_dc_track_chk)
+
+        cl.addWidget(_lbl("RX gain mode"))
+        self.sdr_gain_mode = QComboBox()
+        self.sdr_gain_mode.addItems(["Manual", "Hardware AGC"])
+        self.sdr_gain_mode.currentTextChanged.connect(self._espsdr_apply_gain)
+        cl.addWidget(self.sdr_gain_mode)
+
+        g_hdr = QHBoxLayout()
+        g_hdr.addWidget(_lbl("Manual gain index"))
+        g_hdr.addStretch(1)
+        self.sdr_gain_lbl = QLabel("32 / 82")
+        self.sdr_gain_lbl.setStyleSheet(f"color: {WS_TEXT}; font-family: monospace; font-size: 11px;")
+        g_hdr.addWidget(self.sdr_gain_lbl)
+        cl.addLayout(g_hdr)
+
+        self.sdr_gain_slider = QSlider(Qt.Orientation.Horizontal)
+        self.sdr_gain_slider.setRange(0, 82)
+        self.sdr_gain_slider.setValue(32)
+        self.sdr_gain_slider.valueChanged.connect(self._espsdr_on_gain_slider)
+        cl.addWidget(self.sdr_gain_slider)
+
+        cl.addWidget(_lbl("Analog bandwidth (MHz)"))
+        self.sdr_bw_spin = QSpinBox()
+        self.sdr_bw_spin.setRange(1, 60)
+        self.sdr_bw_spin.setValue(50)
+        self.sdr_bw_spin.valueChanged.connect(self._espsdr_apply_bw)
+        cl.addWidget(self.sdr_bw_spin)
+
+        self.sdr_bw_wide_chk = QCheckBox("Wide open")
+        self.sdr_bw_wide_chk.setChecked(True)
+        self.sdr_bw_wide_chk.toggled.connect(self._espsdr_apply_bw)
+        cl.addWidget(self.sdr_bw_wide_chk)
+
+        cl.addWidget(_lbl("Sample rate / nominal span"))
+        self.sdr_rate_combo = QComboBox()
+        self.sdr_rate_combo.addItem("80 MS/s · 80 MHz", 0)
+        self.sdr_rate_combo.addItem("40 MS/s · 40 MHz", 1)
+        self.sdr_rate_combo.addItem("16 MS/s · 16 MHz", 6)
+        self.sdr_rate_combo.currentIndexChanged.connect(self._espsdr_restart_if_streaming)
+        cl.addWidget(self.sdr_rate_combo)
+
+        cl.addWidget(_lbl("Capture mode"))
+        self.sdr_spec_btn = QPushButton("On-Chip Spectrum")
+        self.sdr_spec_btn.setCheckable(True)
+        self.sdr_spec_btn.setStyleSheet(
+            f"QPushButton {{ background: {WS_GREEN_SOFT}; color: {WS_TEXT}; border: 1px solid {WS_GREEN}; border-radius: 6px; padding: 6px; font-weight: bold; }}"
+            f"QPushButton:checked {{ background: {WS_GREEN}; color: #07120c; }}"
+        )
+        self.sdr_spec_btn.toggled.connect(self._espsdr_toggle_spectrum)
+        cl.addWidget(self.sdr_spec_btn)
+
+        cl.addWidget(_lbl("FFT bins"))
+        self.sdr_bins_combo = QComboBox()
+        self.sdr_bins_combo.addItems(["256", "512", "1024", "2048"])
+        self.sdr_bins_combo.setCurrentText("2048")
+        self.sdr_bins_combo.currentTextChanged.connect(self._espsdr_restart_if_streaming)
+        cl.addWidget(self.sdr_bins_combo)
+
+        cl.addWidget(_lbl("Detector"))
+        self.sdr_det_combo = QComboBox()
+        self.sdr_det_combo.addItem("average", 0)
+        self.sdr_det_combo.addItem("max-hold", 1)
+        self.sdr_det_combo.currentIndexChanged.connect(self._espsdr_restart_if_streaming)
+        cl.addWidget(self.sdr_det_combo)
+
+        rng_row = QHBoxLayout()
+        self.sdr_floor_spin = QSpinBox()
+        self.sdr_floor_spin.setRange(-120, 0)
+        self.sdr_floor_spin.setValue(-84)
+        self.sdr_floor_spin.setSuffix(" dB")
+        self.sdr_floor_spin.valueChanged.connect(self._espsdr_apply_range)
+        self.sdr_ref_spin = QSpinBox()
+        self.sdr_ref_spin.setRange(-90, 20)
+        self.sdr_ref_spin.setValue(-30)
+        self.sdr_ref_spin.setSuffix(" dB")
+        self.sdr_ref_spin.valueChanged.connect(self._espsdr_apply_range)
+        rng_row.addWidget(self.sdr_floor_spin)
+        rng_row.addWidget(self.sdr_ref_spin)
+        cl.addLayout(rng_row)
+
+        cl.addWidget(_lbl("Raw IQ Capture (CAP16 / CAP20)"))
+        iq_row = QHBoxLayout()
+        self.sdr_iq_samples = QComboBox()
+        self.sdr_iq_samples.addItems(["4096", "8192", "16380"])
+        self.sdr_iq_samples.setCurrentText("16380")
+        self.sdr_iq_bits = QComboBox()
+        self.sdr_iq_bits.addItems(["16-bit", "20-bit"])
+        iq_row.addWidget(self.sdr_iq_samples)
+        iq_row.addWidget(self.sdr_iq_bits)
+        cl.addLayout(iq_row)
+
+        b_cap = QPushButton("Capture & Save IQ (.cf32/.npy)")
+        b_cap.clicked.connect(self._espsdr_capture_and_save_iq)
+        cl.addWidget(b_cap)
+
+        b_clr = QPushButton("Clear Waterfall")
+        b_clr.clicked.connect(lambda: self.sdr_websdr.clear())
+        cl.addWidget(b_clr)
+
+        cl.addStretch(1)
+        ctrl_scroll.setWidget(ctrl_inner)
+        body.addWidget(ctrl_scroll)
+
+        self.sdr_websdr = WebSdrDisplayWidget(
+            title_top="Power spectrum",
+            title_wf="Waterfall",
+            unit_label="dBFS",
+            ref_db=-30.0,
+            floor_db=-84.0,
+            history_len=180,
+        )
+        body.addWidget(self.sdr_websdr, 1)
+        root.addLayout(body, 1)
         return w
 
     def _view_rf_misc(self) -> QWidget:
@@ -2617,66 +2851,49 @@ class GhostCommandCenterWindow(QMainWindow):
         self.temp_chart.canvas.draw_idle()
 
     def _redraw_nrf_chart(self) -> None:
-        ax = self.nrf_chart.ax
-        ax.clear()
-        self.nrf_chart._style_axes()
+        if not hasattr(self, "nrf_websdr"):
+            return
         xs = list(range(126))
         raw_ys = [self.sweep_bins.get(c, 0) for c in xs]
+        if not (any(raw_ys) or self.nrf_peak_hold):
+            return
 
-        if any(raw_ys) or self.nrf_peak_hold:
-            alpha = 0.40 if self.nrf_ema_chk.isChecked() else 1.0
-            smoothed, self.nrf_ema_state = smooth_spectrum(
-                raw_ys,
-                prev_ema=self.nrf_ema_state if self.nrf_ema_chk.isChecked() else None,
-                alpha=alpha,
-                spatial_smooth=self.nrf_hanning_chk.isChecked(),
-            )
-            ys = smoothed.tolist()
-            metrics = analyze_spectrum_metrics(ys)
+        alpha = 0.40 if self.nrf_ema_chk.isChecked() else 1.0
+        smoothed, self.nrf_ema_state = smooth_spectrum(
+            raw_ys,
+            prev_ema=self.nrf_ema_state if self.nrf_ema_chk.isChecked() else None,
+            alpha=alpha,
+            spatial_smooth=self.nrf_hanning_chk.isChecked(),
+        )
+        ys = smoothed.tolist()
+        metrics = analyze_spectrum_metrics(ys)
+        peak_ch = int(metrics["peak_ch"])
+        peak_val = float(metrics["peak_val"])
 
-            ax.fill_between(xs, ys, 0, color=PALETTE["accent_cyan"], alpha=0.28, label="DSP Carrier")
-            ax.plot(xs, ys, color=PALETTE["accent_cyan"], linewidth=1.6)
-
-            if self.nrf_max_hold_chk.isChecked() and self.nrf_peak_hold:
-                peaks = [self.nrf_peak_hold.get(c, 0) for c in xs]
-                ax.plot(xs, peaks, color=PALETTE["accent_amber"], linewidth=1.1, linestyle="--", alpha=0.9, label="Max-Hold")
-
-            if self.nrf_markers_chk.isChecked():
-                for ch_m, lbl, col in [
-                    (12, "WiFi Ch1", "#38bdf8"),
-                    (37, "WiFi Ch6", "#38bdf8"),
-                    (62, "WiFi Ch11", "#38bdf8"),
-                    (2, "BLE37", "#c084fc"),
-                    (26, "BLE38", "#c084fc"),
-                    (80, "BLE39", "#c084fc"),
-                ]:
-                    ax.axvline(ch_m, color=col, linestyle=":", linewidth=0.9, alpha=0.65)
-                    ax.text(ch_m + 0.8, 96, lbl, color=col, fontsize=7, va="top")
-
-            peak_ch = int(metrics["peak_ch"])
-            peak_val = float(metrics["peak_val"])
-            if peak_val > 0:
-                ax.scatter([peak_ch], [peak_val], color=PALETTE["accent_amber"], s=36, zorder=5, marker="D")
-                ax.annotate(
-                    f"PK CH{peak_ch} ({2400 + peak_ch} MHz: {peak_val:.1f}%)",
-                    xy=(peak_ch, peak_val),
-                    xytext=(min(peak_ch + 3, 90), min(peak_val + 8, 92)),
-                    color=PALETTE["accent_amber"],
-                    fontsize=8,
-                    fontweight="bold",
-                )
-            self.nrf_spec_readout.setText(
-                f"NoiseFloor: {metrics['noise_floor']}%  |  OBW: {metrics['obw_mhz']} MHz  |  "
-                f"Peak: CH {peak_ch} ({metrics['peak_freq_mhz']} MHz @ {peak_val:.1f}%)  |  "
-                f"Best WiFi: CH {metrics['best_wifi_ch']}"
-            )
-
-        ax.set_ylim(0, 102)
-        ax.set_xlim(0, 125)
-        ax.set_xticks([0, 20, 40, 60, 80, 100, 125])
-        ax.set_xticklabels(["2.400", "2.420", "2.440", "2.460", "2.480", "2.500", "2.525 GHz"])
-        ax.set_ylabel("Carrier %", color=PALETTE["text_secondary"], fontsize=8)
-        self.nrf_chart.canvas.draw_idle()
+        self._nrf_spec_count += 1
+        freqs = np.arange(126, dtype=np.float64) + 2400.0
+        self.nrf_websdr.set_max_hold(self.nrf_max_hold_chk.isChecked())
+        self.nrf_websdr.update_trace(
+            freqs_mhz=freqs,
+            power=smoothed,
+            meta_line1=(
+                "Start 2.400000 GHz   Center 2.462500 GHz   Span 126.000 MHz   "
+                "Stop 2.525000 GHz   RBW 1.00 MHz   Bins 126   Ref 100 %   Div 25 %"
+            ),
+            meta_line2=(
+                f"NoiseFloor {metrics['noise_floor']}%  ·  OBW {metrics['obw_mhz']} MHz  ·  "
+                f"Best WiFi CH {metrics['best_wifi_ch']}  ·  Mode NRF24L01+ SPI2"
+            ),
+            stats_line=(
+                f"2.4 GHz ISM Sweep  ·  {peak_ch} CH ({metrics['peak_freq_mhz']} MHz) peak @ {peak_val:.1f}%  ·  "
+                f"NRF24 #{self._nrf_spec_count}"
+            ),
+        )
+        self.nrf_spec_readout.setText(
+            f"NoiseFloor: {metrics['noise_floor']}%  |  OBW: {metrics['obw_mhz']} MHz  |  "
+            f"Peak: CH {peak_ch} ({metrics['peak_freq_mhz']} MHz @ {peak_val:.1f}%)  |  "
+            f"Best WiFi: CH {metrics['best_wifi_ch']}"
+        )
 
     def _redraw_nrf_waterfall(self) -> None:
         top_ax = self.nrf_wf_top_ax
@@ -3174,8 +3391,249 @@ class GhostCommandCenterWindow(QMainWindow):
             self._close_wardrive_file()
             self.status_bar.showMessage(f"Wardriving CSV write error: {exc}")
 
+    def _espsdr_boot_partition(self) -> None:
+        if not self.serial.running:
+            QMessageBox.information(
+                self,
+                "GhostESP Not Connected",
+                "Connect to GhostESP on COM5 first, then click Boot ESP-SDR.",
+            )
+            return
+        self._send_cmd("sdrboot enter")
+        self.status_bar.showMessage("Rebooting ESP32-S3 into ESP-SDR (ota_1)… Disconnect GhostESP, then click Connect SDR.")
+        QTimer.singleShot(800, self.serial.disconnect)
+
+    def _espsdr_toggle_connect(self) -> None:
+        if self.espsdr.connected:
+            self.sdr_spec_btn.setChecked(False)
+            self.espsdr.disconnect()
+            self.sdr_conn_btn.setText("Connect SDR")
+            return
+        port = self.port_combo.currentData() or self.port_combo.currentText().split()[0]
+        if self.serial.running:
+            self.serial.disconnect()
+        try:
+            caps = self.espsdr.connect(port)
+            self.sdr_conn_btn.setText("Disconnect")
+            self.sdr_freq_spin.blockSignals(True)
+            self.sdr_freq_spin.setRange(caps.freq_min_mhz, caps.freq_max_mhz)
+            self.sdr_freq_spin.blockSignals(False)
+            self.sdr_gain_slider.blockSignals(True)
+            self.sdr_gain_slider.setRange(caps.gain_min, caps.gain_max)
+            self.sdr_gain_slider.blockSignals(False)
+            self._espsdr_apply_freq(self.sdr_freq_spin.value())
+            self._espsdr_apply_gain()
+            self._espsdr_apply_bw()
+            self._espsdr_apply_dc_tracker(self.sdr_dc_track_chk.isChecked())
+            self.sdr_spec_btn.setChecked(True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "ESP-SDR Connect Failed", str(exc))
+
+    def _espsdr_return_to_ghost(self) -> None:
+        if not self.espsdr.connected:
+            QMessageBox.information(
+                self,
+                "ESP-SDR Not Connected",
+                "Connect to ESP-SDR first (or hold BOOT button on ESP32-S3 while pressing RST).",
+            )
+            return
+        try:
+            self.sdr_spec_btn.setChecked(False)
+            self.espsdr.return_to_ghostesp()
+            self.sdr_conn_btn.setText("Connect SDR")
+            self.status_bar.showMessage("Rebooting back to GhostESP (ota_0)… Reconnect in top bar.")
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "Return Failed", str(exc))
+
+    def _espsdr_apply_freq(self, mhz: int) -> None:
+        if not self.espsdr.connected:
+            self.espsdr.center_mhz = float(mhz)
+            return
+        was_streaming = self.espsdr.streaming
+        if was_streaming:
+            self.espsdr.stop_spectrum()
+        try:
+            self.espsdr.set_freq(mhz)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status_bar.showMessage(f"FREQ failed: {exc}")
+        if was_streaming:
+            self._espsdr_start_spectrum()
+
+    def _espsdr_update_dc_display(self, text: str) -> None:
+        if "fill" in text:
+            self.espsdr.dc_mode = "fill"
+        elif "notch" in text:
+            self.espsdr.dc_mode = "notch"
+        else:
+            self.espsdr.dc_mode = "raw"
+
+    def _espsdr_apply_dc_tracker(self, slow: bool) -> None:
+        if not self.espsdr.connected:
+            return
+        was_streaming = self.espsdr.streaming
+        if was_streaming:
+            self.espsdr.stop_spectrum()
+        try:
+            self.espsdr.set_dc_mode(slow)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status_bar.showMessage(f"DC failed: {exc}")
+        if was_streaming:
+            self._espsdr_start_spectrum()
+
+    def _espsdr_on_gain_slider(self, val: int) -> None:
+        self.sdr_gain_lbl.setText(f"{val} / {self.sdr_gain_slider.maximum()}")
+        if self.sdr_gain_mode.currentText() == "Manual":
+            self._espsdr_apply_gain()
+
+    def _espsdr_apply_gain(self) -> None:
+        if not self.espsdr.connected:
+            return
+        was_streaming = self.espsdr.streaming
+        if was_streaming:
+            self.espsdr.stop_spectrum()
+        try:
+            if self.sdr_gain_mode.currentText() == "Manual":
+                self.espsdr.set_gain_manual(self.sdr_gain_slider.value())
+            else:
+                self.espsdr.set_gain_auto()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status_bar.showMessage(f"GAIN failed: {exc}")
+        if was_streaming:
+            self._espsdr_start_spectrum()
+
+    def _espsdr_apply_bw(self) -> None:
+        bw = 0 if self.sdr_bw_wide_chk.isChecked() else self.sdr_bw_spin.value()
+        self.sdr_bw_spin.setEnabled(not self.sdr_bw_wide_chk.isChecked())
+        if not self.espsdr.connected:
+            return
+        was_streaming = self.espsdr.streaming
+        if was_streaming:
+            self.espsdr.stop_spectrum()
+        try:
+            self.espsdr.set_bandwidth(bw)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status_bar.showMessage(f"BANDWIDTH failed: {exc}")
+        if was_streaming:
+            self._espsdr_start_spectrum()
+
+    def _espsdr_apply_range(self) -> None:
+        if self.sdr_ref_spin.value() > self.sdr_floor_spin.value():
+            self.sdr_websdr.set_range(self.sdr_floor_spin.value(), self.sdr_ref_spin.value())
+
+    def _espsdr_start_spectrum(self) -> None:
+        rate_code = int(self.sdr_rate_combo.currentData())
+        bins = int(self.sdr_bins_combo.currentText())
+        det = int(self.sdr_det_combo.currentData())
+        try:
+            self.espsdr.start_spectrum(rate_code=rate_code, fft_bins=bins, detector=det, want_stats=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.sdr_spec_btn.blockSignals(True)
+            self.sdr_spec_btn.setChecked(False)
+            self.sdr_spec_btn.blockSignals(False)
+            self.status_bar.showMessage(f"SPEC error: {exc}")
+
+    def _espsdr_toggle_spectrum(self, enabled: bool) -> None:
+        if enabled:
+            if not self.espsdr.connected:
+                self.sdr_spec_btn.blockSignals(True)
+                self.sdr_spec_btn.setChecked(False)
+                self.sdr_spec_btn.blockSignals(False)
+                return
+            self._espsdr_start_spectrum()
+        else:
+            self.espsdr.stop_spectrum()
+
+    def _espsdr_restart_if_streaming(self) -> None:
+        if self.espsdr.connected and self.sdr_spec_btn.isChecked():
+            self._espsdr_start_spectrum()
+
+    def _espsdr_capture_and_save_iq(self) -> None:
+        if not self.espsdr.connected:
+            QMessageBox.information(self, "ESP-SDR Not Connected", "Connect to ESP-SDR first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Raw IQ Capture",
+            f"espsdr_{self.sdr_freq_spin.value()}MHz.cf32",
+            "Complex Float32 (*.cf32);;NumPy Complex64 (*.npy);;All Files (*)",
+        )
+        if not path:
+            return
+        samples = int(self.sdr_iq_samples.currentText())
+        bits = 20 if "20" in self.sdr_iq_bits.currentText() else 16
+        rate_code = int(self.sdr_rate_combo.currentData())
+        was_streaming = self.espsdr.streaming
+        try:
+            iq, cap_us = self.espsdr.capture_iq(samples=samples, rate_code=rate_code, bits=bits)
+            self._last_iq_samples = iq
+            info = save_iq_file(path, iq)
+            self.status_bar.showMessage(
+                f"Saved {info['samples']} IQ samples ({info['bytes']} B, {cap_us} us) -> {info['path']}"
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "IQ Capture Failed", str(exc))
+        finally:
+            if was_streaming and self.sdr_spec_btn.isChecked():
+                self._espsdr_start_spectrum()
+
+    def _on_espsdr_spectrum_ui(self, frame: EspSdrSpectrumFrame) -> None:
+        self._sdr_frame_count += 1
+        self._sdr_rate_frames += 1
+        self._sdr_rate_bytes += frame.bytes_on_wire
+        now = time.monotonic()
+        dt = now - self._sdr_rate_ts
+        if dt >= 0.5:
+            self._sdr_last_spec_rate = self._sdr_rate_frames / dt
+            self._sdr_last_kbs = (self._sdr_rate_bytes / 1024.0) / dt
+            self._sdr_rate_ts = now
+            self._sdr_rate_frames = 0
+            self._sdr_rate_bytes = 0
+
+        span_mhz = frame.sample_rate_hz / 1_000_000.0
+        start_ghz = (frame.center_mhz - span_mhz / 2.0) / 1000.0
+        center_ghz = frame.center_mhz / 1000.0
+        stop_ghz = (frame.center_mhz + span_mhz / 2.0) / 1000.0
+        rbw_khz = (frame.sample_rate_hz / max(1, frame.fft_bins)) * 1.44 / 1000.0
+        det_str = "max-hold" if frame.is_max_det else "average"
+        cov_str = f"FFT on {self._sdr_last_stats.coverage_pct:.0f}% of samples" if self._sdr_last_stats else "continuous capture"
+        div_db = (self.sdr_ref_spin.value() - self.sdr_floor_spin.value()) / 4.0
+        self.sdr_websdr.update_trace(
+            freqs_mhz=frame.freqs_mhz,
+            power=frame.power_dbfs,
+            meta_line1=(
+                f"Start {start_ghz:.6f} GHz   Center {center_ghz:.6f} GHz   Span {span_mhz:.3f} MHz   "
+                f"Stop {stop_ghz:.6f} GHz   RBW {rbw_khz:.1f} kHz   Bins {frame.fft_bins}   "
+                f"Ref {self.sdr_ref_spin.value()} dBFS   Div {div_db:.1f} dB   Det {det_str}"
+            ),
+            meta_line2=(
+                f"Seq #{frame.seq}  ·  {frame.fft_count} FFT/frame  ·  Drops {frame.drops_total}  ·  Mode SPEC on-chip"
+            ),
+            stats_line=(
+                f"{self._sdr_last_spec_rate:.0f} spectra/s   ·   "
+                f"{self._sdr_last_kbs:.0f} kB/s over USB · {RATE_CODE_HZ.get(int(self.sdr_rate_combo.currentData()), 80_000_000)//1_000_000} MS/s on chip · {cov_str}   ·   "
+                f"{frame.peak_mhz:.4f} peak MHz   ·   #{self._sdr_frame_count}"
+            ),
+        )
+
+    def _on_espsdr_stats_ui(self, stats: EspSdrStats) -> None:
+        self._sdr_last_stats = stats
+
+    def _on_espsdr_status_ui(self, text: str) -> None:
+        if hasattr(self, "sdr_status_lbl"):
+            color = WS_GREEN if "Connected" in text else WS_MUTED
+            self.sdr_status_lbl.setText(f"● {text}")
+            self.sdr_status_lbl.setStyleSheet(f"color: {color}; font-size: 11px; border: none;")
+
+    def _on_espsdr_error_ui(self, msg: str) -> None:
+        self.status_bar.showMessage(f"ESP-SDR error: {msg}")
+        if hasattr(self, "sdr_spec_btn"):
+            self.sdr_spec_btn.blockSignals(True)
+            self.sdr_spec_btn.setChecked(False)
+            self.sdr_spec_btn.blockSignals(False)
+
     def closeEvent(self, event) -> None:
         self._close_wardrive_file()
+        self.espsdr.disconnect()
         self.temp_poll_timer.stop()
         self.nrf_live_timer.stop()
         self._profile_refresh_timer.stop()

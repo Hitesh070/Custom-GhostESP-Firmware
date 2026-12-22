@@ -630,6 +630,7 @@ void register_commands() {
     extern void handle_selftest_cmd(int argc, char **argv);
     extern void handle_ghost_cmd(int argc, char **argv);
     extern void handle_temp_cmd(int argc, char **argv);
+    extern void handle_sdrboot_cmd(int argc, char **argv);
 
     register_command("roguedetect", handle_rogue_cmd);
     register_command("eviltwindetect", handle_rogue_cmd);
@@ -640,6 +641,7 @@ void register_commands() {
     register_command("ghost", handle_ghost_cmd);
     register_command("temp", handle_temp_cmd);
     register_command("temperature", handle_temp_cmd);
+    register_command("sdrboot", handle_sdrboot_cmd);
 
     cmd_comm_register_callback();
 
